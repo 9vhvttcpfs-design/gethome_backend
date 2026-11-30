@@ -6384,6 +6384,11 @@ nav .group.current .parent{background:var(--navy);color:#fff}
 .photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
 .photos input{width:100%}
 details{margin-bottom:8px}
+details.sect,details.post{border:1px solid var(--line);border-radius:10px;padding:0 12px;background:#fff}
+details.sect>summary,details.post>summary{cursor:pointer;padding:13px 0;font-weight:700;color:var(--navy)}
+details.post>summary{font-weight:500;font-size:14px}
+details.sect[open],details.post[open]{padding-bottom:12px}
+details.sect[open]>summary,details.post[open]>summary{border-bottom:1px solid var(--line);margin-bottom:10px}
 @media(max-width:700px){.wrap{padding:12px}.card{padding:16px}.row{grid-template-columns:1fr}.group{position:static;flex:1 1 40%}nav{position:relative}nav .parent{width:100%}.menu{left:8px;right:8px;top:auto}}
 html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{overflow-wrap:break-word}
@@ -7316,6 +7321,27 @@ function autoPublishBox(acc){
   api('/api/growth/marketing/social/auto-publish','GET').then(paint).catch(function(e){note(msg,e.message,'err');});
   return box;
 }
+// Dropdowns. What was open stays open when the tab reloads after a save.
+var openFolds={};
+function fold(title,key,cls){
+  var d=mk('details',cls),s=mk('summary',null,title);d.appendChild(s);d.open=!!openFolds[key];
+  d.ontoggle=function(){openFolds[key]=d.open;};
+  return d;
+}
+// A section starts at a heading, or at a box that begins with one, and runs to the next.
+function foldSections(list){
+  var section=null;
+  Array.prototype.slice.call(list.children).forEach(function(el){
+    var first=el.firstElementChild;
+    var heading=el.tagName==='H2'?el:(el.tagName==='DIV'&&first&&first.tagName==='H2'?first:null);
+    if(heading){
+      section=fold(heading.textContent,heading.textContent,'sect');list.insertBefore(section,el);
+      heading.parentNode.removeChild(heading);
+      if(heading===el)return;
+    }
+    if(section)section.appendChild(el);
+  });
+}
 function loadMkt(){
   $('listTitle').textContent='Marketing';$('list').textContent='Loading...';$('listMsg').textContent='';
   Promise.all([api('/api/growth/marketing/performance','GET'),api('/api/growth/marketing/campaigns','GET'),api('/api/growth/marketing/content?limit=100','GET'),api('/api/growth/spend','GET'),api('/api/growth/marketing/social/accounts','GET').catch(function(){return null;})]).then(function(r){
@@ -7426,7 +7452,7 @@ function loadMkt(){
     list.appendChild(mk('h2',null,'Content calendar'));
     if(!items.length)list.appendChild(mk('div','msg','No content yet.'));
     items.forEach(function(it){
-      var box=mk('div');box.style.cssText='border-top:1px solid #eee;padding:10px 0';
+      var box=mk('div');box.style.cssText='padding:4px 0';
       box.appendChild(mk('div',null,(it.title||it.kind)+'  |  '+it.kind+(it.platform?' / '+it.platform:'')+(it.generated_by==='ai'?'  |  AI draft':'')));
       var ta=mk('textarea');ta.value=it.body;ta.rows=5;ta.style.cssText='width:100%;box-sizing:border-box;margin:6px 0;font-family:inherit';box.appendChild(ta);
       var tg=mk('input');tg.value=it.hashtags||'';tg.placeholder='Hashtags';tg.style.cssText='width:100%;margin-bottom:4px';box.appendChild(tg);
@@ -7458,8 +7484,10 @@ function loadMkt(){
       var msv=mk('button',null,'Save numbers');var msm=mk('span','msg');msv.style.marginLeft='4px';
       msv.onclick=function(){var o={};Object.keys(mf).forEach(function(k){if(mf[k].value!=='')o[k]=mf[k].value;});api('/api/growth/marketing/content/'+it.id,'PATCH',{metrics:o}).then(function(){msm.className='msg ok';msm.textContent=' saved';}).catch(function(e){msm.className='msg err';msm.textContent=' '+e.message;});};
       mrow.appendChild(msv);mrow.appendChild(msm);box.appendChild(mrow);
-      list.appendChild(box);
+      var label=(it.title||it.kind)+' | '+it.status+(it.scheduled_for&&it.status==='scheduled'?' '+new Date(it.scheduled_for).toLocaleDateString():'')+(ctx0.auto_error?' | problem':'');
+      var one=fold(label,'post:'+it.id,'post');one.appendChild(box);list.appendChild(one);
     });
+    foldSections(list);
   }).catch(function(e){$('list').textContent='';$('listMsg').className='msg err';$('listMsg').textContent=e.message;});
 }
 
