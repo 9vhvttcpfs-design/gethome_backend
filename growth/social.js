@@ -105,6 +105,8 @@ function decrypt(stored) {
   } catch (e) { return null; }
 }
 
+const AUTO_KEY = 'auto_publish';
+
 function mountSocial(router, db, deps) {
   deps = deps || {};
   const doFetch = (u, o) => (deps.fetchImpl || fetch)(u, o);
@@ -216,54 +218,138 @@ function mountSocial(router, db, deps) {
     return { id, url };
   }
 
+  // Posts one item to one platform and records it. Returns the reply for the admin page.
+  async function publishItem(itemId, platform, b) {
+    const reply = (code, json) => ({ code, json });
+    const { data: item } = await db.from('gx_content_items').select('*').eq('id', itemId).maybeSingle();
+    if (!item) return reply(404, { error: 'Not found' });
+    if (item.status === 'rejected') return reply(409, { error: 'This item is marked rejected. Change its status first.' });
+    const context = item.context || {}, posts = context.posts || {};
+    if (posts[platform] && b.again !== true) return reply(409, { error: 'Already posted to ' + platform });
+
+    const a = await load(), token = a.meta && decrypt(a.meta.token);
+    if (!token) return reply(409, { error: 'Link your Facebook Page first, under Linked social accounts.' });
+    if (platform === 'instagram' && !a.meta.ig_id) return reply(409, { error: 'No Instagram professional account is connected to that Facebook Page.' });
+    if (platform === 'instagram' && !item.media_url) return reply(400, { error: 'Instagram needs a photo or video. Attach one first.' });
+    if (platform === 'instagram' && item.media_type !== 'video' && !/\.jpe?g(\?|$)/i.test(item.media_url)) return reply(400, { error: 'Instagram only accepts JPG photos. Attach the photo again and it is converted for you.' });
+
+    const body = clip(b.caption === undefined ? item.body : b.caption, 6000);
+    if (!body) return reply(400, { error: 'The caption is empty' });
+    let hashtags = clip(b.hashtags === undefined ? item.hashtags : b.hashtags, 300);
+    if (!hashtags && !tagsIn(body).length) hashtags = await suggestHashtags({ text: body, platform, city: context.city, purpose: context.purpose, goal: context.goal });
+    const caption = composeCaption(body, hashtags);
+    if (platform === 'instagram' && caption.length > 2200) return reply(400, { error: 'Instagram captions are limited to 2,200 characters' });
+
+    const pending = context.ig_pending && context.ig_pending.media_url === item.media_url && context.ig_pending.caption === caption ? context.ig_pending.id : null;
+    let out;
+    try { out = platform === 'facebook' ? await toFacebook(a.meta, token, item, caption) : await toInstagram(a.meta, token, item, caption, pending); }
+    catch (e) { return reply(502, { error: platform + ' refused the post: ' + e.message }); }
+
+    if (out.pending) {
+      await db.from('gx_content_items').update({ context: Object.assign({}, context, { ig_pending: { id: out.pending, media_url: item.media_url, caption } }) }).eq('id', item.id);
+      return reply(200, { pending: true, hashtags, message: 'Instagram is still processing the video. Press Post to Instagram again in a minute.' });
+    }
+    // Re-read so that posting to Facebook and Instagram close together keeps both records.
+    const { data: fresh } = await db.from('gx_content_items').select('context, published_url, published_at').eq('id', item.id).maybeSingle();
+    const next = Object.assign({}, (fresh && fresh.context) || context);
+    if (platform === 'instagram') delete next.ig_pending;
+    next.posts = Object.assign({}, next.posts, { [platform]: { id: out.id, url: out.url, at: new Date().toISOString() } });
+    const upd = { body, hashtags: hashtags || null, status: 'published', context: next, published_at: (fresh && fresh.published_at) || new Date().toISOString(), published_url: (fresh && fresh.published_url) || out.url };
+    if (!item.platform) upd.platform = platform;
+    const { error } = await db.from('gx_content_items').update(upd).eq('id', item.id);
+    if (error) console.error('[social/publish] posted but not recorded:', error.message);
+    return reply(200, { posted: true, url: out.url, hashtags, published_url: upd.published_url });
+  }
+
   router.post('/marketing/content/:id/publish', limiter(60 * 1000, 12), async (req, res) => {
     const b = req.body || {}, platform = b.platform, lock = req.params.id + ':' + platform;
     if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
     if (platform !== 'facebook' && platform !== 'instagram') return res.status(400).json({ error: 'Direct posting works for Facebook and Instagram' });
     if (busy.has(lock)) return res.status(409).json({ error: 'This post is already being sent' });
     busy.add(lock);
-    try {
-      const { data: item } = await db.from('gx_content_items').select('*').eq('id', req.params.id).maybeSingle();
-      if (!item) return res.status(404).json({ error: 'Not found' });
-      if (item.status === 'rejected') return res.status(409).json({ error: 'This item is marked rejected. Change its status first.' });
-      const context = item.context || {}, posts = context.posts || {};
-      if (posts[platform] && b.again !== true) return res.status(409).json({ error: 'Already posted to ' + platform });
-
-      const a = await load(), token = a.meta && decrypt(a.meta.token);
-      if (!token) return res.status(409).json({ error: 'Link your Facebook Page first, under Linked social accounts.' });
-      if (platform === 'instagram' && !a.meta.ig_id) return res.status(409).json({ error: 'No Instagram professional account is connected to that Facebook Page.' });
-      if (platform === 'instagram' && !item.media_url) return res.status(400).json({ error: 'Instagram needs a photo or video. Attach one first.' });
-      if (platform === 'instagram' && item.media_type !== 'video' && !/\.jpe?g(\?|$)/i.test(item.media_url)) return res.status(400).json({ error: 'Instagram only accepts JPG photos. Attach the photo again and it is converted for you.' });
-
-      const body = clip(b.caption === undefined ? item.body : b.caption, 6000);
-      if (!body) return res.status(400).json({ error: 'The caption is empty' });
-      let hashtags = clip(b.hashtags === undefined ? item.hashtags : b.hashtags, 300);
-      if (!hashtags && !tagsIn(body).length) hashtags = await suggestHashtags({ text: body, platform, city: context.city, purpose: context.purpose, goal: context.goal });
-      const caption = composeCaption(body, hashtags);
-      if (platform === 'instagram' && caption.length > 2200) return res.status(400).json({ error: 'Instagram captions are limited to 2,200 characters' });
-
-      const pending = context.ig_pending && context.ig_pending.media_url === item.media_url && context.ig_pending.caption === caption ? context.ig_pending.id : null;
-      let out;
-      try { out = platform === 'facebook' ? await toFacebook(a.meta, token, item, caption) : await toInstagram(a.meta, token, item, caption, pending); }
-      catch (e) { return res.status(502).json({ error: platform + ' refused the post: ' + e.message }); }
-
-      if (out.pending) {
-        await db.from('gx_content_items').update({ context: Object.assign({}, context, { ig_pending: { id: out.pending, media_url: item.media_url, caption } }) }).eq('id', item.id);
-        return res.json({ pending: true, hashtags, message: 'Instagram is still processing the video. Press Post to Instagram again in a minute.' });
-      }
-      // Re-read so that posting to Facebook and Instagram close together keeps both records.
-      const { data: fresh } = await db.from('gx_content_items').select('context, published_url, published_at').eq('id', item.id).maybeSingle();
-      const next = Object.assign({}, (fresh && fresh.context) || context);
-      if (platform === 'instagram') delete next.ig_pending;
-      next.posts = Object.assign({}, next.posts, { [platform]: { id: out.id, url: out.url, at: new Date().toISOString() } });
-      const upd = { body, hashtags: hashtags || null, status: 'published', context: next, published_at: (fresh && fresh.published_at) || new Date().toISOString(), published_url: (fresh && fresh.published_url) || out.url };
-      if (!item.platform) upd.platform = platform;
-      const { error } = await db.from('gx_content_items').update(upd).eq('id', item.id);
-      if (error) console.error('[social/publish] posted but not recorded:', error.message);
-      res.json({ posted: true, url: out.url, hashtags, published_url: upd.published_url });
-    } catch (e) { console.error('[social/publish]', e.message); res.status(500).json({ error: 'Posting failed' }); }
+    try { const out = await publishItem(req.params.id, platform, b); res.status(out.code).json(out.json); }
+    catch (e) { console.error('[social/publish]', e.message); res.status(500).json({ error: 'Posting failed' }); }
     finally { busy.delete(lock); }
   });
+
+  // ---------- publishing on schedule ----------
+  const clock = () => (deps.now ? deps.now() : new Date());
+  async function autoSettings() {
+    const { data, error } = await db.from('gx_settings').select('value').eq('key', AUTO_KEY).maybeSingle();
+    if (error) throw error;
+    const v = (data && data.value) || {};
+    return { enabled: !!v.enabled, facebook: v.facebook !== false, instagram: v.instagram !== false, since: v.since || null };
+  }
+
+  router.get('/marketing/social/auto-publish', async (req, res) => {
+    try { res.json(await autoSettings()); } catch (e) { console.error('[social/auto]', e.message); res.status(500).json({ error: 'Could not read the setting' }); }
+  });
+
+  router.put('/marketing/social/auto-publish', limiter(60 * 1000, 20), async (req, res) => {
+    try {
+      const b = req.body || {}, before = await autoSettings();
+      const value = { enabled: b.enabled === true, facebook: b.facebook !== false, instagram: b.instagram !== false };
+      if (value.enabled && !value.facebook && !value.instagram) return res.status(400).json({ error: 'Choose Facebook, Instagram or both' });
+      // Only posts planned after it is switched on go out, so old scheduled items are not suddenly published.
+      value.since = value.enabled ? (before.enabled && before.since) || clock().toISOString() : null;
+      const { error } = await db.from('gx_settings').upsert([{ key: AUTO_KEY, value, updated_by: actorOf(req), updated_at: new Date().toISOString() }], { onConflict: 'key' });
+      if (error) throw error;
+      res.json(value);
+    } catch (e) { console.error('[social/auto]', e.message); res.status(500).json({ error: 'Could not save' }); }
+  });
+
+  async function publishScheduled(item, settings, meta) {
+    const posted = (item.context && item.context.posts) || {};
+    const wanted = ['facebook', 'instagram'].filter((p) => settings[p]);
+    const targets = wanted.filter((p) => !posted[p] && (p !== 'instagram' || (meta.ig_id && item.media_url)));
+    // Taken first: if the server stops half way, it is left for a person to check and never posted twice.
+    const { data: mine, error } = await db.from('gx_content_items').update({ status: 'approved' }).eq('id', item.id).eq('status', 'scheduled').select('id');
+    if (error) throw error;
+    if (!mine || !mine.length) return;
+    const errors = [];
+    let waiting = false;
+    for (const platform of targets) {
+      const lock = item.id + ':' + platform;
+      if (busy.has(lock)) { waiting = true; continue; }
+      busy.add(lock);
+      try {
+        const out = await publishItem(item.id, platform, {});
+        if (out.code !== 200) errors.push(out.json.error); else if (out.json.pending) waiting = true;
+      } catch (e) { errors.push(platform + ': ' + e.message); }
+      finally { busy.delete(lock); }
+    }
+    const { data: fresh } = await db.from('gx_content_items').select('context').eq('id', item.id).maybeSingle();
+    const context = Object.assign({}, (fresh && fresh.context) || item.context);
+    const done = Object.keys(context.posts || {}).length > 0;
+    if (!targets.length && !done) errors.push('Nothing could be posted. Instagram needs a photo or video and a linked account.');
+    if (errors.length) context.auto_error = errors.join(' | ').slice(0, 500); else delete context.auto_error;
+    const status = errors.length ? (done ? 'published' : 'approved') : (waiting ? 'scheduled' : 'published');
+    await db.from('gx_content_items').update({ status, context }).eq('id', item.id);
+    console.log('[social/auto] ' + item.id + ': ' + status + (errors.length ? ' - ' + errors.join(' | ') : ''));
+  }
+
+  // Called every few minutes by the server.
+  let running = false;
+  async function runDue() {
+    if (running) return;
+    running = true;
+    try {
+      const settings = await autoSettings();
+      if (!settings.enabled) return;
+      const a = await load();
+      if (!a.meta || !decrypt(a.meta.token)) return;
+      const now = clock();
+      // Anything more than a day late is left alone and stays on the Today list.
+      const from = new Date(Math.max(now.getTime() - 86400000, Date.parse(settings.since) || 0)).toISOString();
+      const { data, error } = await db.from('gx_content_items').select('*').eq('status', 'scheduled').eq('kind', 'social_post')
+        .gte('scheduled_for', from).lte('scheduled_for', now.toISOString()).order('scheduled_for', { ascending: true }).limit(5);
+      if (error) throw error;
+      for (const item of data || []) await publishScheduled(item, settings, a.meta);
+    } catch (e) { console.error('[social/auto]', e.message); }
+    finally { running = false; }
+  }
+
+  return { runDue };
 }
 
 module.exports = mountSocial;

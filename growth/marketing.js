@@ -388,7 +388,8 @@ module.exports = function mountMarketing(app, db) {
     } catch (e) { console.error('[marketing/generate]', e.message); res.status(500).json({ error: 'Generation failed' }); }
   });
 
-  mountSocial(router, db);
+  const auto = mountSocial(router, db);
 
   app.use('/api/growth', router);
+  return auto;
 };

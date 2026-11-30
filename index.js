@@ -102,7 +102,8 @@ require('./growth/bi')(app, adminClient, {
 const recruit = require('./growth/recruit')(app, adminClient, { isAgentSubActive });
 growthHooks.linkProspect = recruit.linkProspect;
 const handoffRouting = require('./growth/handoff')(adminClient, formatWaNumber);
-require('./growth/marketing')(app, adminClient);
+const autoPublish = require('./growth/marketing')(app, adminClient);
+setInterval(autoPublish.runDue, 5 * 60 * 1000); // posts that are due, when auto-publish is switched on
 require('./growth/socialLeads')(app, adminClient);
 require('./growth/studio')(app, adminClient);
 const goals = require('./growth/goals')(app, adminClient, { isAgentSubActive, sendAdminEmail });
@@ -6325,7 +6326,7 @@ app.post('/api/sa/update-profile', verifyStaffToken, async (req, res) => {
 // All data is rendered with textContent / input.value (no innerHTML) to avoid XSS.
 const ADMIN_TOOLS_HTML = `<!DOCTYPE html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="robots" content="noindex,nofollow">
 <title>GetHome Admin Tools</title>
 <style>
@@ -6380,7 +6381,7 @@ nav .group.current .parent{background:var(--navy);color:#fff}
 .photos input{width:100%}
 details{margin-bottom:8px}
 @media(max-width:700px){.wrap{padding:12px}.card{padding:16px}.row{grid-template-columns:1fr}.group{position:static;flex:1 1 40%}nav{position:relative}nav .parent{width:100%}.menu{left:8px;right:8px;top:auto}}
-html{touch-action:manipulation;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{overflow-wrap:break-word}
 @media(pointer:coarse),(max-width:700px){input,select,textarea{font-size:16px}}
 @media(max-width:700px){#list table{display:block;overflow-x:auto}}
@@ -6421,6 +6422,8 @@ body{overflow-wrap:break-word}
 </div>
 <script>
 var token = null, mode = 'SA', items = [];
+// iPhone ignores the page setting for pinching, so the gesture is stopped here.
+document.addEventListener('gesturestart',function(e){e.preventDefault();},{passive:false});
 function $(id){return document.getElementById(id);}
 function api(path, method, body){
   return fetch(path,{method:method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:body?JSON.stringify(body):undefined})
@@ -7289,11 +7292,32 @@ function appVersionBox(){
   };
   return box;
 }
+// The switch for publishing scheduled posts by itself.
+function autoPublishBox(acc){
+  var box=mk('div');box.appendChild(mk('h2',null,'Auto-publish scheduled posts'));
+  box.appendChild(mk('div','msg','To schedule a post: in the Content calendar below, set its status to scheduled, pick the date and time, and press Save. When this is on, it is posted to the places ticked here. TikTok, X and WhatsApp are still posted by hand.'));
+  if(!acc||!acc.facebook.connected){box.appendChild(mk('div','msg err','Link your Facebook Page above first.'));return box;}
+  function tick(label){var l=mk('label','msg');l.style.cssText='display:inline-block;margin-right:14px';var c=mk('input');c.type='checkbox';c.style.marginRight='5px';l.appendChild(c);l.appendChild(document.createTextNode(label));box.appendChild(l);return c;}
+  var fb=tick('Facebook Page'),ig=tick('Instagram');
+  var on=mk('button',null,'Turn on'),msg=mk('div','msg','Checking...');on.disabled=true;box.appendChild(mk('br'));box.appendChild(on);box.appendChild(msg);
+  var state=null;
+  function paint(s){
+    state=s;fb.checked=s.facebook;ig.checked=s.instagram&&acc.instagram.connected;ig.disabled=!acc.instagram.connected;
+    on.disabled=false;on.textContent=s.enabled?'Turn off':'Turn on';on.className=s.enabled?'sec':'';
+    note(msg,s.enabled?'ON. Posts planned from now on go out by themselves.':'OFF.',s.enabled?'ok':'');
+  }
+  function save(enabled){on.disabled=true;api('/api/growth/marketing/social/auto-publish','PUT',{enabled:enabled,facebook:fb.checked,instagram:ig.checked}).then(paint).catch(function(e){on.disabled=false;note(msg,e.message,'err');});}
+  on.onclick=function(){if(!state.enabled&&!confirm('Posts you mark as scheduled will be published publicly at their time. Turn on?'))return;save(!state.enabled);};
+  fb.onchange=ig.onchange=function(){if(state&&state.enabled)save(true);};
+  api('/api/growth/marketing/social/auto-publish','GET').then(paint).catch(function(e){note(msg,e.message,'err');});
+  return box;
+}
 function loadMkt(){
   $('listTitle').textContent='Marketing';$('list').textContent='Loading...';$('listMsg').textContent='';
   Promise.all([api('/api/growth/marketing/performance','GET'),api('/api/growth/marketing/campaigns','GET'),api('/api/growth/marketing/content?limit=100','GET'),api('/api/growth/spend','GET'),api('/api/growth/marketing/social/accounts','GET').catch(function(){return null;})]).then(function(r){
     var perf=r[0].campaigns,camps=r[1],items=r[2],spendRows=r[3]||[],acc=r[4],list=$('list');list.textContent='';
     list.appendChild(socialAccountsBox(acc));
+    list.appendChild(autoPublishBox(acc));
     list.appendChild(socialLeadsBox());
     list.appendChild(biTable('Campaign performance (tracked links)',perf,[['Campaign',function(x){return x.name+' ['+x.utm_campaign+']';}],['Status',function(x){return x.status;}],['Sessions',function(x){return x.sessions;}],['Signups',function(x){return x.signups;}],['Leads',function(x){return x.leads;}],['Spend logged',function(x){return money(x.spend_logged_ngn);}],['Cost / signup',function(x){return x.cost_per_signup_ngn==null?'n/a':money(x.cost_per_signup_ngn);}],['Content',function(x){return x.content_published+'/'+x.content_total+' published';}]]));
     list.appendChild(mk('div','msg',r[0].note));
@@ -7416,6 +7440,7 @@ function loadMkt(){
       var gl=(it.context&&it.context.goal)==='agent_recruitment'?'agents':'customers';
       box.appendChild(mk('div','msg','For '+gl+(it.media_url?' | has '+it.media_type:' | no photo/video')));
       if(it.media_url){var pv=it.media_type==='video'?mk('video'):mk('img');pv.src=it.media_url;if(it.media_type==='video'){pv.controls=true;}pv.style.cssText='max-width:260px;max-height:200px;display:block;margin:6px 0;border-radius:6px';box.appendChild(pv);}
+      if(ctx0.auto_error)box.appendChild(mk('div','msg err','Auto-publish problem: '+ctx0.auto_error));
       var row2=mk('div');row2.style.margin='6px 0';
       var sh=mk('button',null,it.media_url?'Share '+(it.media_type==='video'?'video':'photo'):'Share / post');var shm=mk('span','msg');
       sh.onclick=function(){shareItem(it,fullCaption(ta.value,tg.value),shm);};row2.appendChild(sh);
