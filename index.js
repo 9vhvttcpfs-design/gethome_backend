@@ -6329,6 +6329,10 @@ const ADMIN_TOOLS_HTML = `<!DOCTYPE html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta name="robots" content="noindex,nofollow">
 <title>GetHome Admin Tools</title>
+<link rel="icon" type="image/png" href="https://trygethome.online/icon-192.png">
+<link rel="apple-touch-icon" href="https://trygethome.online/apple-touch-icon.png">
+<link rel="manifest" href="/admin-tools.webmanifest">
+<meta name="apple-mobile-web-app-title" content="GH Admin">
 <style>
 :root{--navy:#0a2240;--green:#0a7d4f;--green-dark:#08653f;--line:#e3e8ef;--muted:#64748b;--bg:#f5f7fa}
 *{box-sizing:border-box}
@@ -7568,6 +7572,14 @@ function render(){
   if(!list.children.length)list.textContent='No matches';
 }
 </script></div></body></html>`;
+// Gives the home screen shortcut the GetHome logo and its own name.
+app.get('/admin-tools.webmanifest', function(req, res) {
+  res.type('application/manifest+json').send(JSON.stringify({
+    name: 'GetHome Admin', short_name: 'GH Admin', start_url: '/admin-tools', display: 'browser',
+    background_color: '#ffffff', theme_color: '#0a2240',
+    icons: [192, 512].map(function(s) { return { src: 'https://trygethome.online/icon-' + s + '.png', sizes: s + 'x' + s, type: 'image/png' }; }),
+  }));
+});
 app.get('/admin-tools', function(req, res) {
   res.set('Cache-Control', 'no-store');
   res.type('html').send(ADMIN_TOOLS_HTML);
