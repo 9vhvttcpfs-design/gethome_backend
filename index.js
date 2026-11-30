@@ -6378,6 +6378,10 @@ nav .group.current .parent{background:var(--navy);color:#fff}
 .photos input{width:100%}
 details{margin-bottom:8px}
 @media(max-width:700px){.wrap{padding:12px}.card{padding:16px}.row{grid-template-columns:1fr}.group{position:static;flex:1 1 40%}nav{position:relative}nav .parent{width:100%}.menu{left:8px;right:8px;top:auto}}
+html{touch-action:manipulation;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{overflow-wrap:break-word}
+@media(pointer:coarse),(max-width:700px){input,select,textarea{font-size:16px}}
+@media(max-width:700px){#list table{display:block;overflow-x:auto}}
 </style></head><body>
 <header class="top"><div><h1>Get<span>Home</span> Admin</h1><button id="logout" style="display:none">Log out</button></div></header>
 <div class="wrap">
@@ -6795,7 +6799,7 @@ function postButtons(it,acc,ta,tg,st,url,msg){
     else if(ig&&!it.media_url)wrap.appendChild(mk('div','msg','Attach a photo or video to post to Instagram too.'));
   }
   var hand=mk('div');hand.style.marginTop='6px';
-  hand.appendChild(mk('div','msg',it.media_url&&isPhone()?'Post from your phone: tap an app, then pick it in the share list so the '+(it.media_type==='video'?'video':'photo')+' goes with it. The caption is copied, so paste it if the app leaves it empty.':'Post from the app (the caption is copied for you):'));
+  hand.appendChild(mk('div','msg',it.media_url&&isPhone()?'Open an app (the caption is copied). Add the '+(it.media_type==='video'?'video':'photo')+' from your phone, then paste. Facebook does not let other apps fill in captions; Post to Facebook above sends both to your Page.':'Post from the app (the caption is copied for you):'));
   var fallback=mk('div','msg');
   ['whatsapp','instagram','facebook','tiktok','x','youtube'].forEach(function(key){
     if(key==='youtube'&&it.media_type!=='video')return;
@@ -6816,7 +6820,7 @@ var APPS={
   whatsapp:{name:'WhatsApp',scheme:'whatsapp',path:function(t){return 'send?text='+encodeURIComponent(t);},web:function(t){return 'https://wa.me/?text='+encodeURIComponent(t);}},
   instagram:{name:'Instagram',scheme:'instagram',pkg:'com.instagram.android',path:function(){return 'camera';},web:function(){return 'https://www.instagram.com/';}},
   facebook:{name:'Facebook',scheme:'fb',pkg:'com.facebook.katana',path:function(){return '';},web:function(){return 'https://www.facebook.com/';}},
-  tiktok:{name:'TikTok',scheme:'snssdk1233',path:function(){return '';},web:function(){return 'https://www.tiktok.com/upload';}},
+  tiktok:{name:'TikTok',scheme:'snssdk1233',pkg:'com.zhiliaoapp.musically',path:function(){return '';},web:function(){return 'https://www.tiktok.com/upload';}},
   x:{name:'X',scheme:'twitter',pkg:'com.twitter.android',path:function(t){return 'post?message='+encodeURIComponent(t);},web:function(t){return 'https://x.com/intent/post?text='+encodeURIComponent(t);}},
   youtube:{name:'YouTube',scheme:'youtube',pkg:'com.google.android.youtube',path:function(){return '';},web:function(){return 'https://www.youtube.com/upload';}}
 };
@@ -6847,7 +6851,8 @@ function warmMedia(el,url){
 // Returns false when this browser cannot share files.
 function shareFile(file,text,msg){
   if(!navigator.canShare||!navigator.canShare({files:[file]}))return false;
-  navigator.share({files:[file],text:text}).then(function(){msg.textContent='';}).catch(function(e){
+  var data={files:[file]};if(text)data.text=text;
+  navigator.share(data).then(function(){msg.className='msg ok';msg.textContent=text?'':' caption copied: paste it into your post';}).catch(function(e){
     if(e&&e.name==='AbortError')return;
     msg.className='msg err';msg.textContent=' could not open the share list. Tap again, or use Download.';
   });
@@ -6859,18 +6864,37 @@ function shareWithMedia(it,text,msg,onUnsupported){
   msg.className='msg';msg.textContent=' preparing the file...';
   loadMedia(it.media_url).then(function(){msg.className='msg ok';msg.textContent=' ready: tap the button again';}).catch(function(){msg.className='msg err';msg.textContent=' could not prepare the file. Use Download instead.';});
 }
+function saveToPhone(file){
+  var a=mk('a');a.href=URL.createObjectURL(file);a.download='gethome-'+Date.now()+'.'+file.name.split('.').pop();
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},60000);
+}
+// The app opens directly. A web page cannot also hand it the file, so on Android the file is saved to the phone first.
 function postFromPhone(key,it,text,msg,fallback){
   fallback.textContent='';
   copyText(text).catch(function(){});
-  function byHand(){msg.className='msg';msg.textContent=' caption copied'+(it.media_url?'; use Download / open file, then add it in '+APPS[key].name:'');openApp(key,text,fallback);}
-  if(it.media_url&&isPhone()&&navigator.canShare)shareWithMedia(it,text,msg,byHand);
-  else byHand();
+  var name=APPS[key].name,what=it.media_type==='video'?'video':'photo';
+  function open(words){msg.className='msg ok';msg.textContent=words;openApp(key,text,fallback);}
+  function byHand(){open(' caption copied'+(it.media_url?'; use Download / open file, then add it in '+name:''));}
+  if(!it.media_url||!isPhone()){byHand();return;}
+  // WhatsApp keeps the file and the caption together when they come through the share list.
+  if(key==='whatsapp'&&navigator.canShare){shareWithMedia(it,text,msg,byHand);return;}
+  if(!isAndroid()){open(' caption copied. If the '+what+' is not on your phone yet, tap Share '+what+' and choose Save, then add it in '+name+'.');return;}
+  function go(file){
+    saveToPhone(file);
+    msg.className='msg ok';msg.textContent=' '+what+' saved and caption copied. In '+name+', start a post, choose the newest '+what+' and paste the caption. You can also tap Share '+what+' below and pick '+name+'.';
+    setTimeout(function(){openApp(key,text,fallback);},800);
+  }
+  if(mediaFiles[it.media_url]){go(mediaFiles[it.media_url]);return;}
+  msg.className='msg';msg.textContent=' preparing the '+what+'...';
+  loadMedia(it.media_url).then(function(){msg.className='msg ok';msg.textContent=' ready: tap '+name+' again';}).catch(function(){msg.className='msg err';msg.textContent=' could not prepare the file. Use Download instead.';});
 }
 function shareItem(it,text,msg){
   copyText(text).catch(function(){});
   if(!it.media_url){if(navigator.share){navigator.share({text:text}).catch(function(){});}else{msg.className='msg err';msg.textContent=' sharing needs a phone browser; use Copy';}return;}
   function no(){msg.className='msg err';msg.textContent=' this browser cannot share files directly. Use Download, then post from the app.';}
-  if(!navigator.canShare)no();else shareWithMedia(it,text,msg,no);
+  // Only the file is passed: Facebook ignores or rejects text sent with it, so the caption is pasted instead.
+  if(!navigator.canShare)no();else shareWithMedia(it,'',msg,no);
 }
 function insightsView(box,d){
   box.textContent='';
@@ -6995,25 +7019,48 @@ function wrapLines(x,text,width,max){
   if(lines.length>max){lines=lines.slice(0,max);lines[max-1]+='...';}
   return lines;
 }
+function roundBox(x,left,top,w,h,r,color){
+  x.fillStyle=color;x.beginPath();x.moveTo(left+r,top);x.arcTo(left+w,top,left+w,top+h,r);x.arcTo(left+w,top+h,left,top+h,r);x.arcTo(left,top+h,left,top,r);x.arcTo(left,top,left+w,top,r);x.closePath();x.fill();
+}
+// o.tall makes a 9:16 poster for TikTok, Reels and Status, keeping words clear of the app's own buttons.
 function drawPoster(c,img,o){
-  var W=1080,H=1350;c.width=W;c.height=H;var x=c.getContext('2d');
-  var s=Math.max(W/img.width,H/img.height),w=img.width*s,h=img.height*s;x.drawImage(img,(W-w)/2,(H-h)/2,w,h);
-  var shade=x.createLinearGradient(0,H*0.45,0,H);shade.addColorStop(0,'rgba(10,34,64,0)');shade.addColorStop(0.55,'rgba(10,34,64,0.88)');shade.addColorStop(1,'rgba(10,34,64,0.97)');x.fillStyle=shade;x.fillRect(0,H*0.45,W,H*0.55);
+  var W=1080,H=o.tall?1920:1350;c.width=W;c.height=H;var x=c.getContext('2d');
+  var font=function(weight,size){x.font=weight+' '+size+'px "Segoe UI",Roboto,Helvetica,Arial,sans-serif';};
+  x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';
+  var cover=Math.max(W/img.width,H/img.height),contain=Math.min(W/img.width,H/img.height);
+  // A wide photo is shown whole instead of being blown up and cut, which would make it soft.
+  var whole=contain/cover<0.62;
+  x.filter='contrast(1.06) saturate(1.1) brightness(1.02)';
+  x.drawImage(img,(W-img.width*cover)/2,(H-img.height*cover)/2,img.width*cover,img.height*cover);
+  if(whole){
+    x.filter='none';x.fillStyle='rgba(8,25,48,0.82)';x.fillRect(0,0,W,H);
+    var pw=img.width*contain,ph=img.height*contain;
+    x.filter='contrast(1.06) saturate(1.1) brightness(1.02)';x.drawImage(img,(W-pw)/2,o.tall?300:150,pw,ph);
+  }
+  x.filter='none';
+  var from=H*(o.tall?0.47:0.49),shade=x.createLinearGradient(0,from,0,H);
+  shade.addColorStop(0,'rgba(8,25,48,0)');shade.addColorStop(0.36,'rgba(8,25,48,0.78)');shade.addColorStop(1,'rgba(8,25,48,0.97)');
+  x.fillStyle=shade;x.fillRect(0,from,W,H-from);
   x.textBaseline='alphabetic';
-  x.fillStyle='rgba(10,34,64,0.9)';x.fillRect(40,40,300,92);x.font='800 52px Arial';x.fillStyle='#fff';x.fillText('Get',66,104);var g=x.measureText('Get').width;x.fillStyle='#22c55e';x.fillText('Home',66+g,104);
-  var y=H-70;
-  x.font='600 34px Arial';x.fillStyle='#cbd5e1';x.fillText('trygethome.online',60,y);y-=80;
-  if(o.price){x.font='800 60px Arial';x.fillStyle='#22c55e';x.fillText(o.price,60,y);y-=80;}
-  if(o.location){x.font='500 38px Arial';x.fillStyle='#e2e8f0';x.fillText(wrapLines(x,o.location,W-120,1)[0],60,y);y-=70;}
-  x.font='800 70px Arial';x.fillStyle='#fff';var lines=wrapLines(x,o.headline,W-120,3);
-  for(var i=lines.length-1;i>=0;i--){x.fillText(lines[i],60,y);y-=82;}
-  if(o.badge){x.font='700 34px Arial';var bw=x.measureText(o.badge).width;x.fillStyle='#22c55e';x.fillRect(60,y-36,bw+44,58);x.fillStyle='#fff';x.fillText(o.badge,82,y+5);}
-  if(o.illustration){x.font='600 28px Arial';var t='AI illustration',tw=x.measureText(t).width;x.fillStyle='rgba(0,0,0,0.6)';x.fillRect(W-tw-70,40,tw+30,50);x.fillStyle='#fff';x.fillText(t,W-tw-55,75);}
+  var top=o.tall?150:44;
+  font('800',50);var g=x.measureText('Get').width,h=x.measureText('Home').width;
+  roundBox(x,48,top,g+h+56,88,22,'#ffffff');x.fillStyle='#0a2240';x.fillText('Get',76,top+62);x.fillStyle='#0a7d4f';x.fillText('Home',76+g,top+62);
+  if(o.illustration){font('600',28);var t='AI illustration',tw=x.measureText(t).width;roundBox(x,W-tw-78,top+20,tw+32,50,12,'rgba(0,0,0,0.65)');x.fillStyle='#fff';x.fillText(t,W-tw-62,top+54);}
+  var y=H-(o.tall?340:56);
+  font('800',36);var cta='See it on trygethome.online',cw=x.measureText(cta).width;
+  roundBox(x,60,y-78,cw+64,78,39,'#16a34a');x.fillStyle='#fff';x.fillText(cta,92,y-27);y-=122;
+  x.shadowColor='rgba(0,0,0,0.45)';x.shadowBlur=12;x.shadowOffsetY=3;
+  if(o.price){var size=84;font('900',size);while(size>44&&x.measureText(o.price).width>W-120){size-=4;font('900',size);}x.fillStyle='#4ade80';x.fillText(o.price,60,y);y-=size+22;}
+  if(o.location){font('600',40);x.fillStyle='#e2e8f0';x.fillText(wrapLines(x,o.location,W-120,1)[0],60,y);y-=70;}
+  font('900',78);x.fillStyle='#fff';var lines=wrapLines(x,o.headline,W-120,3);
+  for(var i=lines.length-1;i>=0;i--){x.fillText(lines[i],60,y);y-=90;}
+  x.shadowColor='transparent';x.shadowBlur=0;x.shadowOffsetY=0;
+  if(o.badge){var badge=String(o.badge).toUpperCase();font('800',32);var bw=x.measureText(badge).width;roundBox(x,60,y-40,bw+48,62,14,'#facc15');x.fillStyle='#0a2240';x.fillText(badge,84,y+3);}
 }
 function studioBox(camps){
-  var box=mk('div');box.appendChild(mk('h2',null,'Make an image post'));
-  box.appendChild(mk('div','msg','Make a branded poster from a real listing photo, or have AI draw an illustration. Check the picture and words, then save it as a post.'));
-  var mode=options([['listing','From a real listing photo'],['ai','AI-drawn illustration']]);box.appendChild(mode);
+  var box=mk('div');box.appendChild(mk('h2',null,'Make an image or video post'));
+  box.appendChild(mk('div','msg','Make a branded poster from a real listing photo, post a listing video, or have AI make a picture or a video. Check it and the words, then save it as a post.'));
+  var mode=options([['listing','From a real listing photo or video'],['ai','AI-drawn illustration'],['aivideo','AI-generated video']]);box.appendChild(mode);
   var start=mk('button','sec','Start');start.style.marginLeft='6px';box.appendChild(start);
   var body=mk('div');box.appendChild(body);
   var data=null;
@@ -7024,20 +7071,57 @@ function studioBox(camps){
   mode.onchange=function(){if(data)show();};
   function show(){
     body.textContent='';
-    var ai=mode.value==='ai',picture=null,chosen=null;
+    var ai=mode.value==='ai',aiVideo=mode.value==='aivideo',picture=null,chosen=null,video=null;
+    var clipView=mk('video');clipView.controls=true;clipView.playsInline=true;clipView.style.cssText='display:none;width:100%;max-width:320px;margin:8px 0;border-radius:8px';
     var msg=mk('div','msg'),canvas=mk('canvas');canvas.style.cssText='display:none;width:100%;max-width:320px;margin:8px 0;border-radius:8px';
+    var shape=options([['feed','Size: Instagram and Facebook (4:5)'],['tall','Size: TikTok, Reels and Status (9:16)']]);
     var head=field('Headline on the picture'),place=field('Location (optional)'),price=field('Price (optional)');
     var cap=mk('textarea');cap.rows=4;cap.placeholder='Caption';cap.style.cssText='width:100%;box-sizing:border-box;margin:3px 0;font-family:inherit';
     var tags=field('Hashtags (leave empty to create them automatically)');
     var save=mk('button',null,'Save as post');save.disabled=true;
     function redraw(){
-      if(!picture)return;
-      drawPoster(canvas,picture,{headline:head.value||'GetHome',location:place.value,price:price.value,badge:chosen?chosen.badge:'',illustration:ai});
+      if(!picture||video)return;
+      drawPoster(canvas,picture,{headline:head.value||'GetHome',location:place.value,price:price.value,badge:chosen?chosen.badge:'',illustration:ai,tall:shape.value==='tall'});
       canvas.style.display='block';save.disabled=false;
     }
     [head,place,price].forEach(function(e){e.oninput=redraw;});
-    function use(url){note(msg,'loading the picture...');save.disabled=true;return loadImage(url).then(function(i){picture=i;redraw();note(msg,'');}).catch(function(e){note(msg,e.message,'err');});}
-    if(ai){
+    shape.onchange=redraw;
+    function stopVideo(){video=null;clipView.pause();clipView.removeAttribute('src');clipView.style.display='none';place.style.display=price.style.display=shape.style.display='';}
+    // Only the newest choice is shown, even if an earlier picture finishes loading later.
+    var asked=0;
+    function use(url){stopVideo();var mine=++asked;note(msg,'loading the picture...');save.disabled=true;return loadImage(url).then(function(i){if(mine!==asked)return;picture=i;redraw();note(msg,Math.max(i.width,i.height)<1000?'this photo is small, so the poster may look soft: choose a sharper one if you can':'');}).catch(function(e){if(mine===asked)note(msg,e.message,'err');});}
+    function useVideo(url){
+      asked++;video=url;picture=null;canvas.style.display='none';clipView.src=url;clipView.style.display='block';place.style.display=price.style.display=shape.style.display='none';save.disabled=false;
+      note(msg,'the video is posted as it is, without the poster design');
+    }
+    if(aiVideo){
+      if(!data.ai_videos){body.appendChild(mk('div','msg err','AI videos are off. Add GEMINI_API_KEY on Render (charged by Google per second of video).'));return;}
+      body.appendChild(mk('div','msg','Google charges for each video: about $0.55 for 5 seconds and $1.05 for 10. Do not present it as a property that is for sale or rent. Keep this page open while it is made.'));
+      var idea=mk('textarea');idea.rows=3;idea.placeholder='Describe the video, e.g. a young family smiling as they open the door of their new apartment in Abuja';idea.style.cssText='width:100%;box-sizing:border-box;margin:3px 0;font-family:inherit';
+      var length=options([['5','5 seconds'],['10','10 seconds']]);length.style.marginRight='6px';
+      var make=mk('button',null,'Make video');
+      make.onclick=function(){
+        make.disabled=true;note(msg,'making the video, this can take a few minutes...');
+        function failed(e){make.disabled=false;note(msg,e.message,'err');}
+        api('/api/growth/marketing/studio/ai-video','POST',{prompt:idea.value,seconds:Number(length.value)}).then(function(r){
+          var misses=0;
+          function check(){
+            if(!body.contains(make))return;
+            api('/api/growth/marketing/studio/ai-video/'+r.id,'GET').then(function(job){
+              misses=0;
+              if(job.status==='working'){setTimeout(check,6000);return;}
+              if(job.status==='failed'){failed(new Error(job.error));return;}
+              make.disabled=false;useVideo(job.url);
+              if(!head.value)head.value='GetHome video';
+              if(!cap.value)cap.value='AI-generated video. Find your next home on GetHome: https://trygethome.online';
+              note(msg,'video ready: check it, then save it as a post','ok');
+            }).catch(function(e){if(++misses<5)setTimeout(check,6000);else failed(e);});
+          }
+          setTimeout(check,6000);
+        }).catch(failed);
+      };
+      [idea,length,make].forEach(function(e){body.appendChild(e);});
+    }else if(ai){
       if(!data.ai_images){body.appendChild(mk('div','msg err','AI-drawn images are off. Add OPENAI_API_KEY on Render (charged per image by OpenAI).'));return;}
       body.appendChild(mk('div','msg','The picture is marked AI illustration. Do not present it as a property that is for sale or rent.'));
       var ask=mk('textarea');ask.rows=3;ask.placeholder='Describe the picture, e.g. a happy young couple holding house keys outside a modern Lagos apartment';ask.style.cssText='width:100%;box-sizing:border-box;margin:3px 0;font-family:inherit';
@@ -7045,15 +7129,16 @@ function studioBox(camps){
       draw.onclick=function(){draw.disabled=true;note(msg,'drawing, this can take a minute...');api('/api/growth/marketing/studio/ai-image','POST',{prompt:ask.value}).then(function(r){draw.disabled=false;use(r.url);}).catch(function(e){draw.disabled=false;note(msg,e.message,'err');});};
       body.appendChild(ask);body.appendChild(draw);
     }else{
-      if(!data.listings.length){body.appendChild(mk('div','msg','No listings with photos yet.'));return;}
-      var pick=options([['','Choose a listing']].concat(data.listings.map(function(l){return [l.id,l.title+(l.location?' - '+l.location:'')+(l.price?' - '+l.price:'')];})));pick.style.cssText='width:100%;margin:4px 0';
+      if(!data.listings.length){body.appendChild(mk('div','msg','No listings with photos or videos yet.'));return;}
+      var pick=options([['','Choose a listing']].concat(data.listings.map(function(l){return [l.id,(l.video?'[video] ':'')+l.title+(l.location?' - '+l.location:'')+(l.price?' - '+l.price:'')];})));pick.style.cssText='width:100%;margin:4px 0';
       var thumbs=mk('div');
       pick.onchange=function(){
-        chosen=data.listings.filter(function(l){return String(l.id)===pick.value;})[0]||null;thumbs.textContent='';picture=null;canvas.style.display='none';save.disabled=true;
+        chosen=data.listings.filter(function(l){return String(l.id)===pick.value;})[0]||null;thumbs.textContent='';picture=null;asked++;stopVideo();canvas.style.display='none';save.disabled=true;note(msg,'');
         if(!chosen)return;
         head.value=chosen.title;place.value=chosen.location;price.value=chosen.price;cap.value='';tags.value='';
         chosen.images.slice(0,8).forEach(function(u){var t=mk('img');t.src=u;t.alt='Listing photo';t.style.cssText='width:70px;height:70px;object-fit:cover;margin:0 6px 6px 0;border-radius:6px;cursor:pointer';t.onclick=function(){use(u);};thumbs.appendChild(t);});
-        use(chosen.images[0]);
+        if(chosen.video){var vb=mk('button','sec','Use the video');var listingVideo=chosen.video;vb.style.cssText='height:70px;vertical-align:top;margin:0 6px 6px 0';vb.onclick=function(){useVideo(listingVideo);};thumbs.appendChild(vb);}
+        if(chosen.images.length)use(chosen.images[0]);else useVideo(chosen.video);
         var wanted=chosen.id;
         api('/api/growth/marketing/studio/copy','POST',{property_id:wanted}).then(function(r){if(!chosen||chosen.id!==wanted)return;head.value=r.headline;cap.value=r.caption;tags.value=r.hashtags||'';redraw();}).catch(function(e){note(msg,e.message,'err');});
       };
@@ -7061,12 +7146,12 @@ function studioBox(camps){
     }
     var pg=options([['customer_acquisition','For customers'],['agent_recruitment','For agents / agencies']]);
     var pc=options([['','(no campaign)']].concat(camps.map(function(c){return [c.id,c.name];})));pg.style.marginRight=pc.style.marginRight='6px';
-    [msg,canvas,head,place,price,cap,tags,pg,pc,save].forEach(function(e){body.appendChild(e);});
+    [msg,shape,canvas,clipView,head,place,price,cap,tags,pg,pc,save].forEach(function(e){body.appendChild(e);});
     save.onclick=function(){
       if(!cap.value.trim()){note(msg,'write a caption first','err');return;}
       save.disabled=true;note(msg,'saving...');
-      new Promise(function(done,fail){canvas.toBlob(function(b){if(b)done(new File([b],'poster.jpg',{type:'image/jpeg'}));else fail(new Error('Could not make the picture'));},'image/jpeg',0.92);})
-        .then(uploadMedia).then(function(m){return api('/api/growth/marketing/content','POST',{kind:'social_post',platform:'instagram',goal:pg.value,campaign_id:pc.value||undefined,title:head.value,body:cap.value,hashtags:tags.value||undefined,media_url:m.url,media_type:'image'});})
+      var media=video?Promise.resolve({url:video,media_type:'video'}):new Promise(function(done,fail){canvas.toBlob(function(b){if(b)done(new File([b],'poster.jpg',{type:'image/jpeg'}));else fail(new Error('Could not make the picture'));},'image/jpeg',0.95);}).then(uploadMedia);
+      media.then(function(m){return api('/api/growth/marketing/content','POST',{kind:'social_post',platform:!video&&shape.value==='tall'?'tiktok':'instagram',goal:pg.value,campaign_id:pc.value||undefined,title:head.value,body:cap.value,hashtags:tags.value||undefined,media_url:m.url,media_type:m.media_type});})
         .then(function(){loadMkt();}).catch(function(e){save.disabled=false;note(msg,e.message,'err');});
     };
   }
@@ -7220,7 +7305,7 @@ function loadMkt(){
       box.appendChild(mk('div','msg','For '+gl+(it.media_url?' | has '+it.media_type:' | no photo/video')));
       if(it.media_url){var pv=it.media_type==='video'?mk('video'):mk('img');pv.src=it.media_url;if(it.media_type==='video'){pv.controls=true;}pv.style.cssText='max-width:260px;max-height:200px;display:block;margin:6px 0;border-radius:6px';box.appendChild(pv);}
       var row2=mk('div');row2.style.margin='6px 0';
-      var sh=mk('button',null,'Share / post');var shm=mk('span','msg');
+      var sh=mk('button',null,it.media_url?'Share '+(it.media_type==='video'?'video':'photo'):'Share / post');var shm=mk('span','msg');
       sh.onclick=function(){shareItem(it,fullCaption(ta.value,tg.value),shm);};row2.appendChild(sh);
       if(it.media_url){var dl=mk('a');dl.href=it.media_url;dl.target='_blank';dl.rel='noopener';dl.textContent='Download / open file';dl.style.cssText='margin-left:10px;font-size:13px';row2.appendChild(dl);}
       row2.appendChild(shm);var pmsg=mk('div','msg');box.appendChild(postButtons(it,acc,ta,tg,st,url,pmsg));box.appendChild(pmsg);box.appendChild(row2);
