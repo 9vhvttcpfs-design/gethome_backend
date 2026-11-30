@@ -103,6 +103,7 @@ const recruit = require('./growth/recruit')(app, adminClient, { isAgentSubActive
 growthHooks.linkProspect = recruit.linkProspect;
 const handoffRouting = require('./growth/handoff')(adminClient, formatWaNumber);
 require('./growth/marketing')(app, adminClient);
+require('./growth/socialLeads')(app, adminClient);
 const customerMail = require('./growth/customerMail')(app, adminClient);
 // Daily, weekly and monthly customer updates: checks every 10 minutes whether one is due (switched on in Admin Tools).
 setInterval(customerMail.runScheduled, 10 * 60 * 1000);
@@ -6793,26 +6794,82 @@ function postButtons(it,acc,ta,tg,st,url,msg){
     else if(ig&&!it.media_url)wrap.appendChild(mk('div','msg','Attach a photo or video to post to Instagram too.'));
   }
   var hand=mk('div');hand.style.marginTop='6px';
-  [['Post on X',function(t){return 'https://x.com/intent/post?text='+encodeURIComponent(t);}],['Share on WhatsApp',function(t){return 'https://wa.me/?text='+encodeURIComponent(t);}],['Post on TikTok',function(){return 'https://www.tiktok.com/upload';}]].forEach(function(p){
-    var b=mk('button','sec',p[0]);b.style.marginRight='6px';
-    b.onclick=function(){var text=fullCaption(ta.value,tg.value);copyText(text).then(function(){say('caption copied'+(it.media_url?'; add the photo or video there':''));}).catch(function(){say('could not copy; use Copy',true);});window.open(p[1](text),'_blank','noopener');};
+  hand.appendChild(mk('div','msg',it.media_url&&isPhone()?'Post from your phone: tap an app, then pick it in the share list so the '+(it.media_type==='video'?'video':'photo')+' goes with it. The caption is copied, so paste it if the app leaves it empty.':'Post from the app (the caption is copied for you):'));
+  var fallback=mk('div','msg');
+  ['whatsapp','instagram','facebook','tiktok','x','youtube'].forEach(function(key){
+    if(key==='youtube'&&it.media_type!=='video')return;
+    var b=mk('button','sec',APPS[key].name);b.style.marginRight='6px';b.style.marginBottom='6px';
+    b.onclick=function(){postFromPhone(key,it,fullCaption(ta.value,tg.value),msg,fallback);};
     hand.appendChild(b);
   });
+  hand.appendChild(fallback);
   wrap.appendChild(hand);
+  if(it.media_url&&it.media_type!=='video')warmMedia(wrap,it.media_url);
   var links=(acc&&acc.links)||{};
   if(Object.keys(links).length){var lr=mk('div','msg','View our page: ');Object.keys(links).forEach(function(k){var a=mk('a',null,k);a.href=links[k];a.target='_blank';a.rel='noopener';a.style.marginRight='8px';lr.appendChild(a);});wrap.appendChild(lr);}
   showDone();wrap.appendChild(done);
   return wrap;
 }
+// Opening the installed app. Web pages cannot hand a photo to a chosen app: only the phone's share list can carry the file.
+var APPS={
+  whatsapp:{name:'WhatsApp',scheme:'whatsapp',path:function(t){return 'send?text='+encodeURIComponent(t);},web:function(t){return 'https://wa.me/?text='+encodeURIComponent(t);}},
+  instagram:{name:'Instagram',scheme:'instagram',pkg:'com.instagram.android',path:function(){return 'camera';},web:function(){return 'https://www.instagram.com/';}},
+  facebook:{name:'Facebook',scheme:'fb',pkg:'com.facebook.katana',path:function(){return '';},web:function(){return 'https://www.facebook.com/';}},
+  tiktok:{name:'TikTok',scheme:'snssdk1233',path:function(){return '';},web:function(){return 'https://www.tiktok.com/upload';}},
+  x:{name:'X',scheme:'twitter',pkg:'com.twitter.android',path:function(t){return 'post?message='+encodeURIComponent(t);},web:function(t){return 'https://x.com/intent/post?text='+encodeURIComponent(t);}},
+  youtube:{name:'YouTube',scheme:'youtube',pkg:'com.google.android.youtube',path:function(){return '';},web:function(){return 'https://www.youtube.com/upload';}}
+};
+function isAndroid(){return /Android/i.test(navigator.userAgent);}
+function isPhone(){return isAndroid()||/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);}
+function openApp(key,text,fallback){
+  var app=APPS[key],web=app.web(text);
+  fallback.textContent='';
+  if(!isPhone()){window.open(web,'_blank','noopener');return;}
+  var a=mk('a',null,app.name+' did not open? Use the website');a.href=web;a.target='_blank';a.rel='noopener';fallback.appendChild(a);
+  if(isAndroid())window.location.href='intent://'+app.path(text)+'#Intent;scheme='+app.scheme+';'+(app.pkg?'package='+app.pkg+';':'')+'S.browser_fallback_url='+encodeURIComponent(web)+';end';
+  else window.location.href=app.scheme+'://'+app.path(text);
+}
+// Phones only open the share list straight after a tap, so the file is fetched ahead of the tap and kept here.
+var mediaFiles={},mediaLoads={};
+function loadMedia(url){
+  if(!mediaLoads[url])mediaLoads[url]=fetch(url).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.blob();}).then(function(blob){
+    var ext={'image/png':'png','image/webp':'webp','video/mp4':'mp4','video/quicktime':'mov'}[blob.type]||'jpg';
+    mediaFiles[url]=new File([blob],'gethome.'+ext,{type:blob.type||'image/jpeg'});return mediaFiles[url];
+  }).catch(function(e){delete mediaLoads[url];throw e;});
+  return mediaLoads[url];
+}
+function warmMedia(el,url){
+  if(!isPhone()||!window.IntersectionObserver)return;
+  var seen=new IntersectionObserver(function(list){if(list.some(function(x){return x.isIntersecting;})){seen.disconnect();loadMedia(url).catch(function(){});}});
+  seen.observe(el);
+}
+// Returns false when this browser cannot share files.
+function shareFile(file,text,msg){
+  if(!navigator.canShare||!navigator.canShare({files:[file]}))return false;
+  navigator.share({files:[file],text:text}).then(function(){msg.textContent='';}).catch(function(e){
+    if(e&&e.name==='AbortError')return;
+    msg.className='msg err';msg.textContent=' could not open the share list. Tap again, or use Download.';
+  });
+  return true;
+}
+function shareWithMedia(it,text,msg,onUnsupported){
+  var ready=mediaFiles[it.media_url];
+  if(ready){if(!shareFile(ready,text,msg))onUnsupported();return;}
+  msg.className='msg';msg.textContent=' preparing the file...';
+  loadMedia(it.media_url).then(function(){msg.className='msg ok';msg.textContent=' ready: tap the button again';}).catch(function(){msg.className='msg err';msg.textContent=' could not prepare the file. Use Download instead.';});
+}
+function postFromPhone(key,it,text,msg,fallback){
+  fallback.textContent='';
+  copyText(text).catch(function(){});
+  function byHand(){msg.className='msg';msg.textContent=' caption copied'+(it.media_url?'; use Download / open file, then add it in '+APPS[key].name:'');openApp(key,text,fallback);}
+  if(it.media_url&&isPhone()&&navigator.canShare)shareWithMedia(it,text,msg,byHand);
+  else byHand();
+}
 function shareItem(it,text,msg){
   copyText(text).catch(function(){});
   if(!it.media_url){if(navigator.share){navigator.share({text:text}).catch(function(){});}else{msg.className='msg err';msg.textContent=' sharing needs a phone browser; use Copy';}return;}
-  msg.className='msg';msg.textContent=' preparing...';
-  fetch(it.media_url).then(function(r){return r.blob();}).then(function(blob){
-    var ext=it.media_type==='video'?'mp4':'jpg';var file=new File([blob],'gethome.'+ext,{type:blob.type||(it.media_type==='video'?'video/mp4':'image/jpeg')});
-    if(navigator.canShare&&navigator.canShare({files:[file]})){msg.textContent='';return navigator.share({files:[file],text:text});}
-    msg.className='msg err';msg.textContent=' this browser cannot share files directly. Use Download, then post from the app.';
-  }).catch(function(e){if(e&&e.name==='AbortError'){msg.textContent='';return;}msg.className='msg err';msg.textContent=' could not prepare the file. Use Download instead.';});
+  function no(){msg.className='msg err';msg.textContent=' this browser cannot share files directly. Use Download, then post from the app.';}
+  if(!navigator.canShare)no();else shareWithMedia(it,text,msg,no);
 }
 function insightsView(box,d){
   box.textContent='';
@@ -6827,11 +6884,113 @@ function insightsView(box,d){
   function posts(title,arr){if(!arr||!arr.length)return;box.appendChild(mk('h2',null,title));arr.forEach(function(p){box.appendChild(mk('div',null,'['+(p.platform||'?')+' / '+p.media+'] score '+p.score+' | '+JSON.stringify(p.metrics)+' | '+(p.title||'')+' '+(p.url||'')));});}
   posts('Best posts',d.top);posts('Weakest posts',d.bottom);
 }
+var SOCIAL_SOURCES=[['tiktok','TikTok'],['instagram','Instagram'],['facebook','Facebook'],['x','X'],['youtube','YouTube'],['whatsapp','WhatsApp'],['other','Other']];
+var SOCIAL_SEGMENTS=[['renter','Wants to rent'],['buyer','Wants to buy'],['shortlet','Wants a shortlet'],['seller','Wants to sell or let'],['investor','Investor'],['agent_prospect','Agent or agency']];
+function options(list){var s=mk('select');list.forEach(function(v){var op=mk('option',null,v[1]);op.value=v[0];s.appendChild(op);});return s;}
+function field(placeholder){var i=mk('input');i.placeholder=placeholder;i.style.cssText='width:100%;margin:3px 0';return i;}
+function note(el,text,cls){el.className='msg'+(cls?' '+cls:'');el.textContent=' '+text;}
+function socialLeadsBox(){
+  var box=mk('div');box.appendChild(mk('h2',null,'Prospects from social media'));
+  var state=mk('div','msg','Loading...');box.appendChild(state);
+  var links=mk('div'),add=mk('div'),found=mk('div'),ads=mk('div'),recent=mk('div');
+  [links,add,found,ads,recent].forEach(function(e){box.appendChild(e);});
+  var formUrl='';
+  function load(){
+    return api('/api/growth/marketing/social-leads','GET').then(function(d){state.textContent='';formUrl=d.form_url;showLinks();showAds(d.lead_ads);showRecent(d.leads);}).catch(function(e){note(state,e.message,'err');});
+  }
+  function showLinks(){
+    links.textContent='';links.appendChild(mk('h2',null,'Lead form link'));
+    links.appendChild(mk('div','msg','Put the link in your bio or caption. People who fill in the form appear below, tagged with where they came from. Links in TikTok and Instagram captions cannot be tapped, so use your bio there.'));
+    var camp=field('Campaign code (optional, the one shown in [brackets] on a campaign)');links.appendChild(camp);
+    var msg=mk('div','msg');
+    SOCIAL_SOURCES.forEach(function(p){
+      var b=mk('button','sec','Copy '+p[1]+' link');b.style.margin='0 6px 6px 0';
+      b.onclick=function(){var c=camp.value.trim(),link=formUrl+'?s='+p[0]+(c?'&c='+encodeURIComponent(c):'');copyText(link).then(function(){note(msg,'copied: '+link,'ok');}).catch(function(){note(msg,link);});};
+      links.appendChild(b);
+    });
+    links.appendChild(msg);
+  }
+  add.appendChild(mk('h2',null,'Quick add'));
+  add.appendChild(mk('div','msg','For someone who commented or messaged you. Add only people who contacted you or asked to be contacted.'));
+  var qp=options(SOCIAL_SOURCES),qs=options(SOCIAL_SEGMENTS),qn=field('Name'),qh=field('Handle (e.g. @ada_homes)'),qt=field('Phone or WhatsApp'),qe=field('Email'),qc=field('City'),qo=field('What they are looking for');
+  var qb=mk('button',null,'Add lead'),qm=mk('span','msg');
+  qp.style.marginRight='6px';[qp,qs,qn,qh,qt,qe,qc,qo,qb,qm].forEach(function(e){add.appendChild(e);});
+  qb.onclick=function(){
+    qb.disabled=true;note(qm,'saving...');
+    api('/api/growth/marketing/social-leads','POST',{platform:qp.value,segment:qs.value,name:qn.value,handle:qh.value,phone:qt.value,email:qe.value,city:qc.value,note:qo.value}).then(function(r){
+      qb.disabled=false;note(qm,r.existing?'already a lead: added to their history':'saved','ok');[qn,qh,qt,qe,qc,qo].forEach(function(e){e.value='';});load();
+    }).catch(function(e){qb.disabled=false;note(qm,e.message,'err');});
+  };
+  found.appendChild(mk('h2',null,'Comments on your Facebook and Instagram posts'));
+  var cb=mk('button',null,'Show comments'),cl=mk('div');found.appendChild(cb);found.appendChild(cl);
+  cb.onclick=function(){
+    cb.disabled=true;cl.textContent='Loading...';
+    api('/api/growth/marketing/social-leads/comments','GET').then(function(d){
+      cb.disabled=false;cl.textContent='';
+      d.errors.forEach(function(t){cl.appendChild(mk('div','msg err',t));});
+      if(!d.comments.length&&!d.errors.length)cl.appendChild(mk('div','msg','No comments on your recent posts.'));
+      d.comments.forEach(function(c){cl.appendChild(commentRow(c));});
+    }).catch(function(e){cb.disabled=false;cl.textContent='';cl.appendChild(mk('div','msg err',e.message));});
+  };
+  function commentRow(c){
+    var row=mk('div');row.style.cssText='border-top:1px solid #eee;padding:8px 0';
+    row.appendChild(mk('div',null,(c.author||'(name hidden by Facebook)')+': '+c.text));
+    var info=mk('div','msg',c.platform+' | '+new Date(c.at).toLocaleString()+(c.post?' | on: '+c.post:'')+' ');
+    if(c.url){var a=mk('a',null,'open');a.href=c.url;a.target='_blank';a.rel='noopener';info.appendChild(a);}
+    row.appendChild(info);
+    var seg=options(SOCIAL_SEGMENTS),save=mk('button','sec',c.saved?'Saved as lead':'Save as lead'),reply=field('Write a public reply'),send=mk('button','sec','Reply'),msg=mk('span','msg');
+    save.disabled=c.saved;save.style.marginLeft='6px';
+    save.onclick=function(){save.disabled=true;api('/api/growth/marketing/social-leads/comments/save','POST',{id:c.id,platform:c.platform,author:c.author,text:c.text,url:c.url,segment:seg.value}).then(function(){save.textContent='Saved as lead';load();}).catch(function(e){save.disabled=false;note(msg,e.message,'err');});};
+    send.onclick=function(){
+      var text=reply.value.trim();if(!text){note(msg,'write a reply first','err');return;}
+      if(!confirm('Post this reply publicly?'+String.fromCharCode(10,10)+text))return;
+      send.disabled=true;api('/api/growth/marketing/social-leads/comments/reply','POST',{id:c.id,platform:c.platform,message:text}).then(function(){send.disabled=false;reply.value='';note(msg,'reply posted','ok');}).catch(function(e){send.disabled=false;note(msg,e.message,'err');});
+    };
+    [seg,save,reply,send,msg].forEach(function(e){row.appendChild(e);});
+    return row;
+  }
+  function showAds(a){
+    ads.textContent='';ads.appendChild(mk('h2',null,'Facebook and Instagram lead ads'));
+    var ready=a.app_secret&&a.verify_token&&a.page_linked;
+    ads.appendChild(mk('div','msg',(a.page_linked?'Page linked':'Page not linked')+' | '+(a.app_secret?'META_APP_SECRET set':'META_APP_SECRET missing')+' | '+(a.verify_token?'META_VERIFY_TOKEN set':'META_VERIFY_TOKEN missing')));
+    var how=mk('details');how.appendChild(mk('summary','msg','How to set this up'));
+    ['1. Link your Facebook Page above. The token also needs the permissions leads_retrieval, pages_manage_metadata and pages_manage_ads.',
+     '2. On Render add META_APP_SECRET (from your app at developers.facebook.com, App settings, Basic) and META_VERIFY_TOKEN (any long random word you choose).',
+     '3. In the Meta app add Webhooks, choose Page, paste this callback URL and your verify token, then subscribe to leadgen: '+a.webhook_url,
+     '4. Press Turn on lead ads below.',
+     '5. Ask Meta for Advanced Access to leads_retrieval (app review), then create a lead ad with an instant form in Ads Manager.'].forEach(function(t){how.appendChild(mk('div','msg',t));});
+    ads.appendChild(how);
+    var on=mk('button',null,'Turn on lead ads'),msg=mk('span','msg');on.disabled=!ready;
+    on.onclick=function(){on.disabled=true;note(msg,'asking Facebook...');api('/api/growth/marketing/social-leads/lead-ads/subscribe','POST',{}).then(function(){on.disabled=false;note(msg,'on: new ad leads will appear below','ok');}).catch(function(e){on.disabled=false;note(msg,e.message,'err');});};
+    ads.appendChild(on);ads.appendChild(msg);
+  }
+  function showRecent(leads){
+    recent.textContent='';recent.appendChild(mk('h2',null,'Latest social leads'));
+    if(!leads.length){recent.appendChild(mk('div','msg','None yet.'));return;}
+    var how={social_form:'lead form',quick_add:'quick add',comment:'comment',lead_ad:'lead ad'};
+    leads.forEach(function(l){
+      var d=l.source_detail||{},row=mk('div');row.style.cssText='border-top:1px solid #eee;padding:8px 0';
+      row.appendChild(mk('div',null,(l.name||'(no name)')+(d.handle&&d.handle!==l.name?' ('+d.handle+')':'')));
+      row.appendChild(mk('div','msg',[l.utm_source,how[d.via],l.segment.replace('_',' '),(l.requirements||{}).city,new Date(l.created_at).toLocaleDateString()].filter(Boolean).join(' | ')));
+      if(l.notes)row.appendChild(mk('div','msg',l.notes));
+      function link(label,href){var a=mk('a',null,label);a.href=href;a.rel='noopener';a.style.marginRight='10px';row.appendChild(a);}
+      if(l.phone){link('Call +'+l.phone,'tel:+'+l.phone);link('WhatsApp','https://wa.me/'+l.phone);}
+      if(l.email)link(l.email,'mailto:'+l.email);
+      if(d.url)link('open comment',d.url);
+      var st=options([['new','new'],['contacted','contacted'],['qualified','qualified'],['inspection_booked','inspection booked'],['converted','converted'],['dead','not interested']]),msg=mk('span','msg');st.value=l.status;st.style.marginLeft='6px';
+      st.onchange=function(){api('/api/growth/leads/'+l.id,'PATCH',{status:st.value}).then(function(){note(msg,'saved','ok');}).catch(function(e){note(msg,e.message,'err');});};
+      row.appendChild(st);row.appendChild(msg);recent.appendChild(row);
+    });
+  }
+  load();
+  return box;
+}
 function loadMkt(){
   $('listTitle').textContent='Marketing';$('list').textContent='Loading...';$('listMsg').textContent='';
   Promise.all([api('/api/growth/marketing/performance','GET'),api('/api/growth/marketing/campaigns','GET'),api('/api/growth/marketing/content?limit=100','GET'),api('/api/growth/spend','GET'),api('/api/growth/marketing/social/accounts','GET').catch(function(){return null;})]).then(function(r){
     var perf=r[0].campaigns,camps=r[1],items=r[2],spendRows=r[3]||[],acc=r[4],list=$('list');list.textContent='';
     list.appendChild(socialAccountsBox(acc));
+    list.appendChild(socialLeadsBox());
     list.appendChild(biTable('Campaign performance (tracked links)',perf,[['Campaign',function(x){return x.name+' ['+x.utm_campaign+']';}],['Status',function(x){return x.status;}],['Sessions',function(x){return x.sessions;}],['Signups',function(x){return x.signups;}],['Leads',function(x){return x.leads;}],['Spend logged',function(x){return money(x.spend_logged_ngn);}],['Cost / signup',function(x){return x.cost_per_signup_ngn==null?'n/a':money(x.cost_per_signup_ngn);}],['Content',function(x){return x.content_published+'/'+x.content_total+' published';}]]));
     list.appendChild(mk('div','msg',r[0].note));
     list.appendChild(mk('h2',null,'Insights and advice'));
@@ -6912,6 +7071,12 @@ function loadMkt(){
     list.appendChild(mk('div','msg','Upload a photo (JPG, PNG, WEBP) or video (MP4, MOV, up to 50 MB), write the caption, and save. Hashtags are created for you if you leave them empty. Then use the posting buttons on the post below.'));
     var pf=mk('input');pf.type='file';pf.accept='image/jpeg,image/png,image/webp,video/mp4,video/quicktime';pf.style.cssText='width:100%;margin-bottom:6px';
     var pc=mk('textarea');pc.rows=4;pc.placeholder='Caption';pc.style.cssText='width:100%;box-sizing:border-box;margin-bottom:6px;font-family:inherit';
+    var pvw=mk('div');
+    pf.onchange=function(){
+      pvw.textContent='';var f=pf.files&&pf.files[0];if(!f)return;
+      var video=f.type.indexOf('video/')===0,el=mk(video?'video':'img');if(video)el.controls=true;else el.alt='Chosen photo';
+      el.src=URL.createObjectURL(f);el.style.cssText='max-width:260px;max-height:200px;display:block;margin:6px 0;border-radius:6px';pvw.appendChild(el);
+    };
     var ph=mk('input');ph.placeholder='Hashtags (leave empty to create them automatically)';ph.style.cssText='width:100%;margin-bottom:6px';
     var pp=mk('select');['instagram','facebook','tiktok','x','youtube','whatsapp'].forEach(function(v){var op=mk('option',null,v);op.value=v;pp.appendChild(op);});
     var pg=mk('select');[['customer_acquisition','For customers'],['agent_recruitment','For agents / agencies']].forEach(function(v){var op=mk('option',null,v[1]);op.value=v[0];pg.appendChild(op);});
@@ -6923,7 +7088,7 @@ function loadMkt(){
       var up=pf.files&&pf.files[0]?asJpeg(pf.files[0]).then(uploadMedia):Promise.resolve(null);
       up.then(function(m){return api('/api/growth/marketing/content','POST',{kind:'social_post',platform:pp.value,goal:pg.value,campaign_id:pcs.value||undefined,body:pc.value,hashtags:ph.value||undefined,media_url:m?m.url:undefined,media_type:m?m.media_type:undefined});}).then(function(){loadMkt();}).catch(function(e){pb.disabled=false;pm.className='msg err';pm.textContent=' '+e.message;});};
     var phm=mk('span','msg');var phb=hashtagButton(ph,function(){return pc.value;},function(){return {platform:pp.value,goal:pg.value};},phm);
-    list.appendChild(pf);list.appendChild(pc);list.appendChild(ph);list.appendChild(phb);list.appendChild(phm);list.appendChild(mk('br'));[pp,pg,pcs,pb,pm].forEach(function(e){e.style.marginRight='6px';e.style.marginBottom='6px';list.appendChild(e);});
+    list.appendChild(pf);list.appendChild(pvw);list.appendChild(pc);list.appendChild(ph);list.appendChild(phb);list.appendChild(phm);list.appendChild(mk('br'));[pp,pg,pcs,pb,pm].forEach(function(e){e.style.marginRight='6px';e.style.marginBottom='6px';list.appendChild(e);});
     list.appendChild(mk('h2',null,'Content calendar'));
     if(!items.length)list.appendChild(mk('div','msg','No content yet.'));
     items.forEach(function(it){
