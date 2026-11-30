@@ -104,6 +104,7 @@ growthHooks.linkProspect = recruit.linkProspect;
 const handoffRouting = require('./growth/handoff')(adminClient, formatWaNumber);
 require('./growth/marketing')(app, adminClient);
 require('./growth/socialLeads')(app, adminClient);
+require('./growth/studio')(app, adminClient);
 const customerMail = require('./growth/customerMail')(app, adminClient);
 // Daily, weekly and monthly customer updates: checks every 10 minutes whether one is due (switched on in Admin Tools).
 setInterval(customerMail.runScheduled, 10 * 60 * 1000);
@@ -6985,6 +6986,112 @@ function socialLeadsBox(){
   load();
   return box;
 }
+// Draws the branded poster: the picture, GetHome name, a badge, headline, location and price.
+function loadImage(url){return new Promise(function(done,fail){var i=new Image();i.crossOrigin='anonymous';i.onload=function(){done(i);};i.onerror=function(){fail(new Error('Could not load that picture'));};i.src=url+(url.indexOf('?')<0?'?':'&')+'poster=1';});}
+function wrapLines(x,text,width,max){
+  var words=String(text).split(' '),lines=[],line='';
+  words.forEach(function(w){var next=line?line+' '+w:w;if(line&&x.measureText(next).width>width){lines.push(line);line=w;}else line=next;});
+  if(line)lines.push(line);
+  if(lines.length>max){lines=lines.slice(0,max);lines[max-1]+='...';}
+  return lines;
+}
+function drawPoster(c,img,o){
+  var W=1080,H=1350;c.width=W;c.height=H;var x=c.getContext('2d');
+  var s=Math.max(W/img.width,H/img.height),w=img.width*s,h=img.height*s;x.drawImage(img,(W-w)/2,(H-h)/2,w,h);
+  var shade=x.createLinearGradient(0,H*0.45,0,H);shade.addColorStop(0,'rgba(10,34,64,0)');shade.addColorStop(0.55,'rgba(10,34,64,0.88)');shade.addColorStop(1,'rgba(10,34,64,0.97)');x.fillStyle=shade;x.fillRect(0,H*0.45,W,H*0.55);
+  x.textBaseline='alphabetic';
+  x.fillStyle='rgba(10,34,64,0.9)';x.fillRect(40,40,300,92);x.font='800 52px Arial';x.fillStyle='#fff';x.fillText('Get',66,104);var g=x.measureText('Get').width;x.fillStyle='#22c55e';x.fillText('Home',66+g,104);
+  var y=H-70;
+  x.font='600 34px Arial';x.fillStyle='#cbd5e1';x.fillText('trygethome.online',60,y);y-=80;
+  if(o.price){x.font='800 60px Arial';x.fillStyle='#22c55e';x.fillText(o.price,60,y);y-=80;}
+  if(o.location){x.font='500 38px Arial';x.fillStyle='#e2e8f0';x.fillText(wrapLines(x,o.location,W-120,1)[0],60,y);y-=70;}
+  x.font='800 70px Arial';x.fillStyle='#fff';var lines=wrapLines(x,o.headline,W-120,3);
+  for(var i=lines.length-1;i>=0;i--){x.fillText(lines[i],60,y);y-=82;}
+  if(o.badge){x.font='700 34px Arial';var bw=x.measureText(o.badge).width;x.fillStyle='#22c55e';x.fillRect(60,y-36,bw+44,58);x.fillStyle='#fff';x.fillText(o.badge,82,y+5);}
+  if(o.illustration){x.font='600 28px Arial';var t='AI illustration',tw=x.measureText(t).width;x.fillStyle='rgba(0,0,0,0.6)';x.fillRect(W-tw-70,40,tw+30,50);x.fillStyle='#fff';x.fillText(t,W-tw-55,75);}
+}
+function studioBox(camps){
+  var box=mk('div');box.appendChild(mk('h2',null,'Make an image post'));
+  box.appendChild(mk('div','msg','Make a branded poster from a real listing photo, or have AI draw an illustration. Check the picture and words, then save it as a post.'));
+  var mode=options([['listing','From a real listing photo'],['ai','AI-drawn illustration']]);box.appendChild(mode);
+  var start=mk('button','sec','Start');start.style.marginLeft='6px';box.appendChild(start);
+  var body=mk('div');box.appendChild(body);
+  var data=null;
+  start.onclick=function(){
+    start.disabled=true;body.textContent='Loading...';
+    api('/api/growth/marketing/studio/listings','GET').then(function(d){start.disabled=false;data=d;show();}).catch(function(e){start.disabled=false;body.textContent=e.message;});
+  };
+  mode.onchange=function(){if(data)show();};
+  function show(){
+    body.textContent='';
+    var ai=mode.value==='ai',picture=null,chosen=null;
+    var msg=mk('div','msg'),canvas=mk('canvas');canvas.style.cssText='display:none;width:100%;max-width:320px;margin:8px 0;border-radius:8px';
+    var head=field('Headline on the picture'),place=field('Location (optional)'),price=field('Price (optional)');
+    var cap=mk('textarea');cap.rows=4;cap.placeholder='Caption';cap.style.cssText='width:100%;box-sizing:border-box;margin:3px 0;font-family:inherit';
+    var tags=field('Hashtags (leave empty to create them automatically)');
+    var save=mk('button',null,'Save as post');save.disabled=true;
+    function redraw(){
+      if(!picture)return;
+      drawPoster(canvas,picture,{headline:head.value||'GetHome',location:place.value,price:price.value,badge:chosen?chosen.badge:'',illustration:ai});
+      canvas.style.display='block';save.disabled=false;
+    }
+    [head,place,price].forEach(function(e){e.oninput=redraw;});
+    function use(url){note(msg,'loading the picture...');save.disabled=true;return loadImage(url).then(function(i){picture=i;redraw();note(msg,'');}).catch(function(e){note(msg,e.message,'err');});}
+    if(ai){
+      if(!data.ai_images){body.appendChild(mk('div','msg err','AI-drawn images are off. Add OPENAI_API_KEY on Render (charged per image by OpenAI).'));return;}
+      body.appendChild(mk('div','msg','The picture is marked AI illustration. Do not present it as a property that is for sale or rent.'));
+      var ask=mk('textarea');ask.rows=3;ask.placeholder='Describe the picture, e.g. a happy young couple holding house keys outside a modern Lagos apartment';ask.style.cssText='width:100%;box-sizing:border-box;margin:3px 0;font-family:inherit';
+      var draw=mk('button',null,'Draw picture');
+      draw.onclick=function(){draw.disabled=true;note(msg,'drawing, this can take a minute...');api('/api/growth/marketing/studio/ai-image','POST',{prompt:ask.value}).then(function(r){draw.disabled=false;use(r.url);}).catch(function(e){draw.disabled=false;note(msg,e.message,'err');});};
+      body.appendChild(ask);body.appendChild(draw);
+    }else{
+      if(!data.listings.length){body.appendChild(mk('div','msg','No listings with photos yet.'));return;}
+      var pick=options([['','Choose a listing']].concat(data.listings.map(function(l){return [l.id,l.title+(l.location?' - '+l.location:'')+(l.price?' - '+l.price:'')];})));pick.style.cssText='width:100%;margin:4px 0';
+      var thumbs=mk('div');
+      pick.onchange=function(){
+        chosen=data.listings.filter(function(l){return String(l.id)===pick.value;})[0]||null;thumbs.textContent='';picture=null;canvas.style.display='none';save.disabled=true;
+        if(!chosen)return;
+        head.value=chosen.title;place.value=chosen.location;price.value=chosen.price;cap.value='';tags.value='';
+        chosen.images.slice(0,8).forEach(function(u){var t=mk('img');t.src=u;t.alt='Listing photo';t.style.cssText='width:70px;height:70px;object-fit:cover;margin:0 6px 6px 0;border-radius:6px;cursor:pointer';t.onclick=function(){use(u);};thumbs.appendChild(t);});
+        use(chosen.images[0]);
+        var wanted=chosen.id;
+        api('/api/growth/marketing/studio/copy','POST',{property_id:wanted}).then(function(r){if(!chosen||chosen.id!==wanted)return;head.value=r.headline;cap.value=r.caption;tags.value=r.hashtags||'';redraw();}).catch(function(e){note(msg,e.message,'err');});
+      };
+      body.appendChild(pick);body.appendChild(thumbs);
+    }
+    var pg=options([['customer_acquisition','For customers'],['agent_recruitment','For agents / agencies']]);
+    var pc=options([['','(no campaign)']].concat(camps.map(function(c){return [c.id,c.name];})));pg.style.marginRight=pc.style.marginRight='6px';
+    [msg,canvas,head,place,price,cap,tags,pg,pc,save].forEach(function(e){body.appendChild(e);});
+    save.onclick=function(){
+      if(!cap.value.trim()){note(msg,'write a caption first','err');return;}
+      save.disabled=true;note(msg,'saving...');
+      new Promise(function(done,fail){canvas.toBlob(function(b){if(b)done(new File([b],'poster.jpg',{type:'image/jpeg'}));else fail(new Error('Could not make the picture'));},'image/jpeg',0.92);})
+        .then(uploadMedia).then(function(m){return api('/api/growth/marketing/content','POST',{kind:'social_post',platform:'instagram',goal:pg.value,campaign_id:pc.value||undefined,title:head.value,body:cap.value,hashtags:tags.value||undefined,media_url:m.url,media_type:'image'});})
+        .then(function(){loadMkt();}).catch(function(e){save.disabled=false;note(msg,e.message,'err');});
+    };
+  }
+  return box;
+}
+function appVersionBox(){
+  var box=mk('div');box.appendChild(mk('h2',null,'App updates'));
+  box.appendChild(mk('div','msg','Set these only after the new version is available in the store. Apps older than Latest are asked to update and can choose Later. Apps older than Required must update to continue.'));
+  var inputs={};
+  [['android','Android'],['ios','iPhone']].forEach(function(p){
+    var row=mk('div','msg',p[1]+': ');inputs[p[0]]={};
+    [['latest','Latest (e.g. 3.1)'],['minimum','Required (optional)']].forEach(function(f){var i=mk('input');i.placeholder=f[1];i.title=f[1];i.style.cssText='width:150px;margin:0 6px 6px 0';inputs[p[0]][f[0]]=i;row.appendChild(i);});
+    box.appendChild(row);
+  });
+  var notes=field('What is new (shown to users, optional)'),save=mk('button',null,'Save'),msg=mk('span','msg');
+  [notes,save,msg].forEach(function(e){box.appendChild(e);});
+  function fill(d){Object.keys(inputs).forEach(function(k){inputs[k].latest.value=d[k].latest;inputs[k].minimum.value=d[k].minimum;});notes.value=d.notes;}
+  api('/api/app-version','GET').then(fill).catch(function(e){note(msg,e.message,'err');});
+  save.onclick=function(){
+    var body={notes:notes.value};Object.keys(inputs).forEach(function(k){body[k]={latest:inputs[k].latest.value.trim(),minimum:inputs[k].minimum.value.trim()};});
+    if((body.android.minimum||body.ios.minimum)&&!confirm('Apps older than the required version will be blocked until they update. Save?'))return;
+    api('/api/growth/marketing/app-version','PUT',body).then(function(d){fill(d);note(msg,'saved','ok');}).catch(function(e){note(msg,e.message,'err');});
+  };
+  return box;
+}
 function loadMkt(){
   $('listTitle').textContent='Marketing';$('list').textContent='Loading...';$('listMsg').textContent='';
   Promise.all([api('/api/growth/marketing/performance','GET'),api('/api/growth/marketing/campaigns','GET'),api('/api/growth/marketing/content?limit=100','GET'),api('/api/growth/spend','GET'),api('/api/growth/marketing/social/accounts','GET').catch(function(){return null;})]).then(function(r){
@@ -7067,6 +7174,7 @@ function loadMkt(){
     gb.onclick=function(){gb.disabled=true;gm.className='msg';gm.textContent=' generating...';
       api('/api/growth/marketing/generate','POST',{kind:gk.value,platform:gp.value,city:gc.value||undefined,purpose:gu.value||undefined,campaign_id:gs.value||undefined,topic:gt.value||undefined,count:3,goal:gg.value}).then(function(){loadMkt();}).catch(function(e){gm.className='msg err';gm.textContent=' '+e.message;gb.disabled=false;});};
     [gk,gp,gc,gu,gs,gg].forEach(function(e){e.style.marginRight='6px';e.style.marginBottom='6px';list.appendChild(e);});list.appendChild(gt);list.appendChild(gb);list.appendChild(gm);
+    list.appendChild(studioBox(camps));
     list.appendChild(mk('h2',null,'Create a post with a photo or video'));
     list.appendChild(mk('div','msg','Upload a photo (JPG, PNG, WEBP) or video (MP4, MOV, up to 50 MB), write the caption, and save. Hashtags are created for you if you leave them empty. Then use the posting buttons on the post below.'));
     var pf=mk('input');pf.type='file';pf.accept='image/jpeg,image/png,image/webp,video/mp4,video/quicktime';pf.style.cssText='width:100%;margin-bottom:6px';
@@ -7089,6 +7197,7 @@ function loadMkt(){
       up.then(function(m){return api('/api/growth/marketing/content','POST',{kind:'social_post',platform:pp.value,goal:pg.value,campaign_id:pcs.value||undefined,body:pc.value,hashtags:ph.value||undefined,media_url:m?m.url:undefined,media_type:m?m.media_type:undefined});}).then(function(){loadMkt();}).catch(function(e){pb.disabled=false;pm.className='msg err';pm.textContent=' '+e.message;});};
     var phm=mk('span','msg');var phb=hashtagButton(ph,function(){return pc.value;},function(){return {platform:pp.value,goal:pg.value};},phm);
     list.appendChild(pf);list.appendChild(pvw);list.appendChild(pc);list.appendChild(ph);list.appendChild(phb);list.appendChild(phm);list.appendChild(mk('br'));[pp,pg,pcs,pb,pm].forEach(function(e){e.style.marginRight='6px';e.style.marginBottom='6px';list.appendChild(e);});
+    list.appendChild(appVersionBox());
     list.appendChild(mk('h2',null,'Content calendar'));
     if(!items.length)list.appendChild(mk('div','msg','No content yet.'));
     items.forEach(function(it){
