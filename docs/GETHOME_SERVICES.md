@@ -1,0 +1,81 @@
+# GetHome Services (moving, cleaning, fumigation marketplace)
+
+On-demand services for property customers. Customers use their existing GetHome login; providers register
+against the same login (one provider profile per category); admins manage everything from
+Admin > GetHome Services.
+
+## Setup (staging first)
+
+1. Run `migrations/2026_12_gethome_services.sql` in the Supabase SQL editor.
+2. Create a **private** Storage bucket named `service-files` (provider documents, booking and job photos).
+3. Deploy the backend, then the frontend. Nothing else changes: the module is additive (`services/`, `svc_*` tables).
+4. Flutterwave: the existing `FLW_SECRET_KEY` and `FLW_WEBHOOK_HASH` are reused. In the Flutterwave dashboard make sure the
+   webhook also receives **transfer** events (provider payouts) and that **Transfers/Payouts is enabled and funded** for your account.
+5. Admin > GetHome Services > Configuration: confirm commission (20%), radius steps (5,10,20), pilot city (Abuja), pricing rules.
+6. Onboard a handful of Abuja providers, verify them, then run test bookings with small amounts before opening it up.
+
+## How money works
+
+* The customer pays the full agreed price through the existing Flutterwave hosted checkout. GetHome receives it.
+  **No split settlement or escrow product is used**: GetHome holds the money and the ledger (`svc_commissions`) records
+  the split. This avoids depending on Flutterwave subaccounts/escrow approvals.
+* At payment time the commission % is read from settings and **locked on that booking** (changing the rate later
+  never alters bookings already paid).
+* Ledger states: `held` (paid, job not confirmed) -> `earned` (customer confirmed or auto-confirmed; provider can withdraw)
+  -> `paid_out` (Flutterwave transfer succeeded). `reversed` = refunded.
+* Provider withdrawals are requested by the provider, then paid by the admin (Pay via Flutterwave, or mark paid after a manual bank transfer).
+  Transfer success/failure arrives on the existing webhook (reference prefix `GHSVP-`).
+* Refunds use Flutterwave's refund API. A failed refund is kept visible in Financials with a Retry button.
+* Payment webhook (reference prefix `GHSVC-`) is idempotent. A payment that arrives for a booking that is no longer waiting for
+  payment queues a refund and alerts the admin. `Reconcile` in Financials re-checks stale pending payments.
+
+## Booking flow and statuses
+
+REQUESTED -> MATCHING -> PROVIDER_ACCEPTED -> PAYMENT_PENDING -> PAYMENT_CONFIRMED -> PROVIDER_EN_ROUTE -> IN_PROGRESS ->
+COMPLETED -> SETTLEMENT_PENDING -> SETTLED, plus CANCELLED, REJECTED, DISPUTED, REFUNDED. Allowed transitions are defined once in
+`services/logic.js` and enforced with conditional database updates (a status change only succeeds from the expected status).
+
+* **Matching** (`services/logic.js`): verified + online + offers the service + inside working hours + not fully booked +
+  provider's own coverage reaches the customer + (moving) a vehicle at least as big as the job needs and enough workers +
+  (fumigation) an approved permit. Searches 5 km, then 10, then 20 (configurable). Ranked by distance, rating, experience, free capacity.
+* **Instant** bookings: offers go to the top 5; the first to accept wins (the accept is a single conditional update, so two
+  providers cannot both get it). Unanswered offers expire after the acceptance window and the search widens automatically.
+* **Quotation** bookings: up to 8 providers are asked to quote; the customer compares and accepts one.
+* The customer sees an **estimate range** until a provider accepts/quotes; the confirmed price is shown before paying.
+* Privacy: the provider sees only city and job details until the customer pays; then the exact address, contact and photos.
+* Start-of-job requires the customer's 4-digit code. Fumigation completion requires a treatment record (products, re-entry hours).
+* Cancellation: free until payment; after payment free more than 24h before, otherwise fees from the cancellation policy setting.
+
+## Admin API (all under `/api/services/admin`, admin role only)
+
+`overview, providers, providers/:id, providers/:id/status, documents/:id/review, bookings, bookings/:id, bookings/:id/assign,
+bookings/:id/cancel, disputes, disputes/:id/resolve, refunds, finance, finance.csv, reconcile, payouts/:id/pay|finish|reject,
+config, catalog, notifications, audit`. Every admin action writes to `svc_audit_log`.
+
+## Tests
+
+`npm test` runs the business-logic tests (commission, transitions, cancellation fees, matching, vehicle suitability, pricing)
+and API access-control tests with a stub database.
+
+## Not built / needs a decision
+
+* **Live route distance and address search**: no map or geocoding service is configured in this project. Distance is
+  straight-line x 1.3 from GPS points the customer/provider capture, or a distance the customer enters. Add a maps API key
+  and a routing call in `services/routes.js` (`resolveRoute`) to improve this. Provider "live tracking" is the provider's real
+  shared GPS position shown as a maps link, not a drawn route.
+* **Push notifications**: the project has no push infrastructure. Notifications are in-app (provider Alerts tab, customer
+  booking page) plus email. WhatsApp is not used (no approved integration).
+* **Platform booking fee** was left out (not needed yet).
+* **Row Level Security**: all `svc_*` tables have RLS enabled with no policies; only the backend (service role) can read or write them.
+* Concurrency (two providers accepting at once) and money flows are protected by conditional updates and Postgres functions,
+  but have **not** been exercised against a live Supabase/Flutterwave in this build. Run the staging checklist before launch.
+
+## Staging checklist
+
+1. Register a provider (cleaning), upload ID, approve the document and verify the provider; go online.
+2. Book a cleaning job as a customer in Abuja; confirm the provider receives the request; accept from two browsers at once.
+3. Pay with a Flutterwave test card; confirm status becomes PAYMENT_CONFIRMED and the code is shown.
+4. Provider starts (code), completes; customer confirms; check the ledger (80/20) and the provider balance.
+5. Request a withdrawal; pay it from Admin > Financials; confirm the transfer webhook marks it paid.
+6. Cancel a paid booking (inside and outside 24h) and confirm the refund and fee.
+7. Raise a dispute and resolve it each of the three ways.
