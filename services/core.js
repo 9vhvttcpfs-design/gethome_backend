@@ -31,12 +31,24 @@ module.exports = function createCore(db, hooks) {
       pilot_cities: String(m.svc_pilot_cities || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean),
       cancel_policy: typeof m.svc_cancel_policy === 'object' && m.svc_cancel_policy ? m.svc_cancel_policy : {},
       price_rules: typeof m.svc_price_rules === 'object' && m.svc_price_rules ? m.svc_price_rules : {},
+      // Ghana (cedi) settings are separate: amounts are entered in GHS, never converted from naira.
+      min_payout_gh: num('svc_min_payout_gh', 50),
+      booking_fee_gh: Math.max(0, num('svc_booking_fee_gh', 0)),
+      price_rules_gh: typeof m.svc_price_rules_gh === 'object' && m.svc_price_rules_gh ? m.svc_price_rules_gh : {},
       templates: typeof m.svc_templates === 'object' && m.svc_templates ? m.svc_templates : {},
     };
     cacheAt = Date.now();
     return cache;
   }
   function bust() { cache = null; }
+  // ── currency: NGN for Nigeria, GHS for Ghana regions ──
+  const curOf = function (x) { return L.currencyOfState(x && (x.state || x.base_state)); };
+  const rulesFor = function (s, cur) { return cur === 'GHS' ? Object.assign({ __currency: 'GHS' }, s.price_rules_gh) : s.price_rules; };
+  const feeFor = function (s, cur) { return cur === 'GHS' ? s.booking_fee_gh : s.booking_fee; };
+  const minPayoutFor = function (s, cur) { return cur === 'GHS' ? s.min_payout_gh : s.min_payout; };
+  async function bookingCur(id) { const { data } = await db.from('svc_bookings').select('state').eq('id', id).maybeSingle(); return curOf(data); }
+  async function providerCur(id) { const { data } = await db.from('svc_providers').select('base_state').eq('id', id).maybeSingle(); return curOf(data); }
+  const money = function (cur, n) { return (cur === 'GHS' ? 'GHS ' : 'NGN ') + (Math.round(Number(n) * 100) / 100).toLocaleString(); };
 
   // ── audit / history ──
   async function audit(actorId, role, action, entity, entityId, data) {
@@ -143,7 +155,7 @@ module.exports = function createCore(db, hooks) {
       }
       vehicles.forEach(function (v) {
         let pr;
-        try { pr = providerPrice(booking, p, v, s.price_rules); } catch (err) { return; }
+        try { pr = providerPrice(booking, p, v, rulesFor(s, curOf(booking))); } catch (err) { return; }
         out.push({ provider_id: p.id, vehicle_id: v ? v.id : null, vehicle_type: v ? v.vehicle_type : null, name: p.business_name || p.full_name,
           rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed, team_size: p.team_size,
           distance_km: loc.distance === null ? null : Math.round(loc.distance * 10) / 10, price: pr.amount, breakdown: pr.breakdown,
@@ -168,8 +180,8 @@ module.exports = function createCore(db, hooks) {
     if (firstSearch) await transition(b.id, 'REQUESTED', 'MATCHING', 'system', null, {}, 'Customer chose ' + opt.name);
     await db.from('svc_bookings').update({ preferred_provider_id: opt.provider_id, search_round: round, offer_expires_at: expires, updated_at: new Date().toISOString() }).eq('id', b.id);
     await notify(opt._p.user_id, 'provider', b.id, 'new_request', 'A customer chose you: ' + b.category_id + ' job',
-      'A customer chose you for a ' + b.category_id + ' job in ' + b.city + ' on ' + String(b.scheduled_date).slice(0, 10) + '. Price ' + 'NGN ' + Math.round(opt.price).toLocaleString() +
-      ', you would earn about NGN ' + Math.round(opt.price * (1 - s.commission_pct / 100)).toLocaleString() + '. Open your provider dashboard to accept.', { ref: b.ref });
+      'A customer chose you for a ' + b.category_id + ' job in ' + b.city + ' on ' + String(b.scheduled_date).slice(0, 10) + '. Price ' + money(curOf(b), Math.round(opt.price)) +
+      ', you would earn about ' + money(curOf(b), Math.round(opt.price * (1 - s.commission_pct / 100))) + '. Open your provider dashboard to accept.', { ref: b.ref });
     if (firstSearch) await notify(null, 'admin', b.id, 'new_booking', 'New booking ' + b.ref, b.category_id + ' booking in ' + b.city + ' for ' + String(b.scheduled_date).slice(0, 10) + '.', { ref: b.ref });
     return { matched: 1 };
   }
@@ -212,7 +224,7 @@ module.exports = function createCore(db, hooks) {
     const mins = b.pricing_mode === 'instant' ? s.accept_window_minutes : s.quote_window_hours * 60;
     const expires = new Date(Date.now() + mins * 60000).toISOString();
     const round = (b.search_round || 0) + 1;
-    const rules = s.price_rules;
+    const rules = rulesFor(s, curOf(b));
     const rows = chosen.map(function (c) {
       let amount = null;
       if (b.pricing_mode === 'instant') { try { amount = providerPrice(b, c.provider, c.vehicle, rules).amount; } catch (e) { amount = null; } }
@@ -226,7 +238,7 @@ module.exports = function createCore(db, hooks) {
       const earn = rows.find(function (r) { return r.provider_id === c.provider.id; }).proposed_amount;
       return notify(c.provider.user_id, 'provider', b.id, 'new_request', 'New ' + b.category_id + ' request',
         'New ' + (b.pricing_mode === 'instant' ? 'job' : 'quotation request') + ' in ' + b.city + ' on ' + String(b.scheduled_date).slice(0, 10) +
-        (earn ? '. You would earn about NGN ' + Math.round(earn * (1 - s.commission_pct / 100)).toLocaleString() + '.' : '.') + ' Open your provider dashboard to respond.', { ref: b.ref });
+        (earn ? '. You would earn about ' + money(curOf(b), Math.round(earn * (1 - s.commission_pct / 100))) + '.' : '.') + ' Open your provider dashboard to respond.', { ref: b.ref });
     }));
     if (firstSearch) await notify(null, 'admin', b.id, 'new_booking', 'New booking ' + b.ref, b.category_id + ' booking in ' + b.city + ' for ' + String(b.scheduled_date).slice(0, 10) + '.', { ref: b.ref });
     return { matched: chosen.length, radius: m.radius };
@@ -244,7 +256,7 @@ module.exports = function createCore(db, hooks) {
     const ins = await db.from('svc_payments').insert([{ booking_id: booking.id, reference: reference, amount: amount, status: 'pending' }]).select().single();
     if (ins.error) throw new Error(ins.error.message);
     const r = await flwCall('POST', '/payments', {
-      tx_ref: reference, amount: amount, currency: 'NGN',
+      tx_ref: reference, amount: amount, currency: curOf(booking) === 'GHS' ? 'GHS' : 'NGN',
       redirect_url: 'https://trygethome.online/?services_payment=' + encodeURIComponent(booking.id),
       customer: { email: user.email, name: user.email },
       customizations: { title: 'GetHome Services', description: booking.category_id + ' booking ' + booking.ref },
@@ -275,8 +287,8 @@ module.exports = function createCore(db, hooks) {
       }
       return { handled: true, paid: false };
     }
-    if (Number(tx.amount) + 0.001 < Number(pay.amount) || (tx.currency && String(tx.currency).toUpperCase() !== 'NGN')) {
-      await notify(null, 'admin', pay.booking_id, 'payment_mismatch', 'Payment amount mismatch', 'Payment ' + ref + ' reported ' + tx.amount + ' ' + tx.currency + ' but ' + pay.amount + ' NGN was expected. Not confirmed; please review.', {});
+    if (Number(tx.amount) + 0.001 < Number(pay.amount) || (tx.currency && String(tx.currency).toUpperCase() !== curOf(b))) {
+      await notify(null, 'admin', pay.booking_id, 'payment_mismatch', 'Payment amount mismatch', 'Payment ' + ref + ' reported ' + tx.amount + ' ' + tx.currency + ' but ' + pay.amount + ' ' + curOf(b) + ' was expected. Not confirmed; please review.', {});
       return { handled: true, paid: false, mismatch: true };
     }
     // Only the first caller flips pending -> paid; everyone else sees duplicate.
@@ -289,7 +301,7 @@ module.exports = function createCore(db, hooks) {
     if (!upd) {
       // Paid for a booking that is no longer waiting for payment (cancelled / reassigned): queue a refund, tell the admin.
       await db.from('svc_refunds').insert([{ booking_id: b.id, payment_id: pay.id, amount: pay.amount, reason: 'Payment received for a booking that was no longer awaiting payment', status: 'pending' }]);
-      await notify(null, 'admin', b.id, 'payment_orphan', 'Refund needed: ' + b.ref, 'Payment ' + ref + ' (NGN ' + pay.amount + ') arrived for booking ' + b.ref + ' in status ' + b.status + '. A refund is queued in Financials.', { ref: b.ref });
+      await notify(null, 'admin', b.id, 'payment_orphan', 'Refund needed: ' + b.ref, 'Payment ' + ref + ' (' + money(curOf(b), pay.amount) + ') arrived for booking ' + b.ref + ' in status ' + b.status + '. A refund is queued in Financials.', { ref: b.ref });
       return { handled: true, paid: true, orphan: true };
     }
     const calc = L.calcCommission(b.agreed_amount, s.commission_pct);   // rate is locked in at payment time
@@ -298,7 +310,7 @@ module.exports = function createCore(db, hooks) {
       commission_amount: calc.commission, provider_amount: calc.provider, booking_fee: serviceFee, status: 'held' }], { onConflict: 'booking_id' });
     const { data: prov } = await db.from('svc_providers').select('user_id').eq('id', b.provider_id).maybeSingle();
     await notify(b.customer_id, 'customer', b.id, 'payment_confirmed', 'Payment confirmed',
-      'We received NGN ' + Number(pay.amount).toLocaleString() + ' for booking ' + b.ref + '. Your confirmation code is ' + startCode + '. Give it to the provider when they arrive to start the job.', { ref: b.ref });
+      'We received ' + money(curOf(b), pay.amount) + ' for booking ' + b.ref + '. Your confirmation code is ' + startCode + '. Give it to the provider when they arrive to start the job.', { ref: b.ref });
     if (prov) await notify(prov.user_id, 'provider', b.id, 'payment_confirmed', 'Booking paid: ' + b.ref, 'The customer has paid for ' + b.ref + '. Full address and contact details are now visible in your dashboard.', { ref: b.ref });
     return { handled: true, paid: true };
   }
@@ -317,7 +329,7 @@ module.exports = function createCore(db, hooks) {
     pay = pay || (await db.from('svc_payments').select('*').eq('id', refund.payment_id).maybeSingle()).data;
     if (!pay || !pay.flw_tx_id) {
       await db.from('svc_refunds').update({ status: 'failed', error: 'No Flutterwave transaction id on file' }).eq('id', refund.id);
-      await notify(null, 'admin', refund.booking_id, 'refund_failed', 'Refund failed', 'Refund of NGN ' + refund.amount + ' could not be sent: no payment transaction id. Refund manually in Flutterwave.', {});
+      await notify(null, 'admin', refund.booking_id, 'refund_failed', 'Refund failed', 'Refund of ' + money(await bookingCur(refund.booking_id), refund.amount) + ' could not be sent: no payment transaction id. Refund manually in Flutterwave.', {});
       return { ok: false, error: 'no transaction id' };
     }
     const claim = await db.from('svc_refunds').update({ status: 'pending', error: null }).eq('id', refund.id).neq('status', 'processed').select('id');
@@ -326,14 +338,14 @@ module.exports = function createCore(db, hooks) {
     if (!r.ok) {
       const msg = (r.json && r.json.message) || 'Refund rejected by Flutterwave';
       await db.from('svc_refunds').update({ status: 'failed', error: msg }).eq('id', refund.id);
-      await notify(null, 'admin', refund.booking_id, 'refund_failed', 'Refund failed', 'Refund of NGN ' + refund.amount + ' failed: ' + msg, {});
+      await notify(null, 'admin', refund.booking_id, 'refund_failed', 'Refund failed', 'Refund of ' + money(await bookingCur(refund.booking_id), refund.amount) + ' failed: ' + msg, {});
       return { ok: false, error: msg };
     }
     await db.from('svc_refunds').update({ status: 'processed', flw_refund_id: r.json.data && r.json.data.id ? String(r.json.data.id) : null, error: null }).eq('id', refund.id);
     const total = Number(pay.refunded_amount || 0) + Number(refund.amount);
     await db.from('svc_payments').update({ refunded_amount: total, status: total >= Number(pay.amount) - 0.001 ? 'refunded' : 'partially_refunded' }).eq('id', pay.id);
-    const { data: b } = await db.from('svc_bookings').select('customer_id, ref, status').eq('id', refund.booking_id).maybeSingle();
-    if (b) await notify(b.customer_id, 'customer', refund.booking_id, 'refund_update', 'Refund processed', 'NGN ' + Number(refund.amount).toLocaleString() + ' has been refunded for booking ' + b.ref + '. Banks can take a few working days to show it.', { ref: b.ref });
+    const { data: b } = await db.from('svc_bookings').select('customer_id, ref, status, state').eq('id', refund.booking_id).maybeSingle();
+    if (b) await notify(b.customer_id, 'customer', refund.booking_id, 'refund_update', 'Refund processed', money(curOf(b), refund.amount) + ' has been refunded for booking ' + b.ref + '. Banks can take a few working days to show it.', { ref: b.ref });
     return { ok: true };
   }
 
@@ -341,7 +353,7 @@ module.exports = function createCore(db, hooks) {
     const claim = await db.from('svc_payouts').update({ status: 'processing', processed_by: adminId }).eq('id', payout.id).eq('status', 'requested').select('id');
     if (!claim.data || !claim.data.length) throw new Error('This payout is already being processed');
     const r = await flwCall('POST', '/transfers', {
-      account_bank: payout.bank_code, account_number: payout.account_number, amount: Number(payout.amount), currency: 'NGN',
+      account_bank: payout.bank_code, account_number: payout.account_number, amount: Number(payout.amount), currency: (await providerCur(payout.provider_id)) === 'GHS' ? 'GHS' : 'NGN',
       narration: 'GetHome Services earnings', reference: payout.reference, beneficiary_name: payout.account_name,
     });
     if (!r.ok) {
@@ -360,12 +372,13 @@ module.exports = function createCore(db, hooks) {
     if (st === 'SUCCESSFUL') changed = (await db.rpc('svc_finish_payout', { p_payout: p.id, p_ok: true, p_note: null, p_admin: null })).data === true;
     else if (st === 'FAILED') {
       changed = (await db.rpc('svc_finish_payout', { p_payout: p.id, p_ok: false, p_note: data.complete_message || 'Transfer failed', p_admin: null })).data === true;
-      if (changed) await notify(null, 'admin', null, 'settlement_failed', 'Payout failed', 'Payout ' + p.reference + ' of NGN ' + p.amount + ' failed. The earnings are back in the provider balance.', {});
+      if (changed) await notify(null, 'admin', null, 'settlement_failed', 'Payout failed', 'Payout ' + p.reference + ' of ' + money(await providerCur(p.provider_id), p.amount) + ' failed. The earnings are back in the provider balance.', {});
     }
     if (changed) {
       const { data: prov } = await db.from('svc_providers').select('user_id').eq('id', p.provider_id).maybeSingle();
+      const pm = money(await providerCur(p.provider_id), p.amount);
       if (prov) await notify(prov.user_id, 'provider', null, 'payout_update', st === 'SUCCESSFUL' ? 'Payout sent' : 'Payout failed',
-        st === 'SUCCESSFUL' ? 'NGN ' + Number(p.amount).toLocaleString() + ' has been sent to your bank account.' : 'Your payout of NGN ' + Number(p.amount).toLocaleString() + ' failed and was returned to your balance. Check your bank details.', {});
+        st === 'SUCCESSFUL' ? pm + ' has been sent to your account.' : 'Your payout of ' + pm + ' failed and was returned to your balance. Check your payout details.', {});
     }
     return { handled: true };
   }
@@ -413,7 +426,7 @@ module.exports = function createCore(db, hooks) {
       if (prov) await notify(prov.user_id, 'provider', b.id, 'booking_cancelled', 'Booking cancelled: ' + b.ref, 'Booking ' + b.ref + ' was cancelled.' + (fee > 0 ? ' You receive your share of the cancellation fee.' : ''), { ref: b.ref });
     }
     await notify(b.customer_id, 'customer', b.id, 'booking_cancelled', 'Booking cancelled: ' + b.ref,
-      'Booking ' + b.ref + ' was cancelled.' + (paid > 0 ? (refundAmt > 0 ? ' A refund of NGN ' + Number(refundAmt).toLocaleString() + ' is on its way.' : '') + (fee > 0 ? ' A cancellation fee of NGN ' + Number(fee).toLocaleString() + ' applied.' : '') : ''), { ref: b.ref });
+      'Booking ' + b.ref + ' was cancelled.' + (paid > 0 ? (refundAmt > 0 ? ' A refund of ' + money(curOf(b), refundAmt) + ' is on its way.' : '') + (fee > 0 ? ' A cancellation fee of ' + money(curOf(b), fee) + ' applied.' : '') : ''), { ref: b.ref });
     return { ok: true, fee: fee, refund: Math.max(0, refundAmt) };
   }
 
@@ -442,15 +455,15 @@ module.exports = function createCore(db, hooks) {
     const { data, error } = await db.rpc('svc_settle', { p_booking: bookingId });
     if (error) throw new Error(error.message);
     if (data === true) {
-      const { data: b } = await db.from('svc_bookings').select('ref, customer_id, provider_id').eq('id', bookingId).maybeSingle();
+      const { data: b } = await db.from('svc_bookings').select('ref, customer_id, provider_id, state').eq('id', bookingId).maybeSingle();
       const { data: c } = await db.from('svc_commissions').select('provider_amount').eq('booking_id', bookingId).maybeSingle();
       const { data: prov } = await db.from('svc_providers').select('user_id').eq('id', b.provider_id).maybeSingle();
-      if (prov) await notify(prov.user_id, 'provider', bookingId, 'payment_settled', 'Earnings available: ' + b.ref, 'NGN ' + Number((c && c.provider_amount) || 0).toLocaleString() + ' from ' + b.ref + ' is now available for withdrawal.', { ref: b.ref });
+      if (prov) await notify(prov.user_id, 'provider', bookingId, 'payment_settled', 'Earnings available: ' + b.ref, money(curOf(b), (c && c.provider_amount) || 0) + ' from ' + b.ref + ' is now available for withdrawal.', { ref: b.ref });
       await audit(null, who, 'settle', 'booking', bookingId, null);
     }
     return data === true;
   }
 
   return { L, BUCKET, ACTIVE_JOB, settings, bust, audit, history, transition, notify, emailOf, loadCandidates, vehicleTypes, providerPrice, priceOptions, dispatchTo, chosenProviderFailed, dispatch,
-    flwCall, createPaymentLink, handlePayment, refundPayment, processRefund, startPayoutTransfer, handleTransfer, signPaths, cancelBooking, sweep, settleBooking };
+    flwCall, curOf, rulesFor, feeFor, minPayoutFor, money, bookingCur, providerCur, createPaymentLink, handlePayment, refundPayment, processRefund, startPayoutTransfer, handleTransfer, signPaths, cancelBooking, sweep, settleBooking };
 };

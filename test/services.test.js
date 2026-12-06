@@ -217,3 +217,17 @@ test('route price: the provider\'s own route price replaces base + distance, veh
   const byKm = L.priceFor('moving', {}, 12, { base_price: 10000, unit_price: 300 }, veh);
   assert.ok(byKm.amount > 0 && !byKm.breakdown.some(function (b) { return b.label === 'Route price'; }));
 });
+
+test('currency follows the state: Ghana regions use cedis', () => {
+  assert.equal(L.currencyOfState('Greater Accra'), 'GHS');
+  assert.equal(L.currencyOfState('Ashanti Region'), 'GHS');
+  assert.equal(L.currencyOfState('Lagos'), 'NGN');
+  assert.equal(L.currencyOfState(''), 'NGN');
+});
+test('Ghana prices use the separate cedi rules', () => {
+  const ghs = L.priceFor('cleaning', { bedrooms: 2 }, 0, {}, null, { __currency: 'GHS' });
+  const ngn = L.priceFor('cleaning', { bedrooms: 2 }, 0, {}, null, {});
+  assert.ok(ghs.amount < 1000 && ngn.amount > 10000);
+  const est = L.estimateRange('moving', {}, 20, 'small_truck', { __currency: 'GHS' });
+  assert.ok(est.high < 5000);
+});

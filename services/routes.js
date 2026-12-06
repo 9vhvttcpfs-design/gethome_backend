@@ -145,8 +145,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const { data: pay } = await db.from('svc_payments').select('status, amount, paid_at, refunded_amount').eq('booking_id', b.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
     out.payment = pay || null;
     const s0 = await core.settings();
-    out.service_fee = pay && pay.status !== 'failed' && pay.status !== 'pending' ? Math.max(0, Number(pay.amount) - Number(b.agreed_amount || 0)) : s0.booking_fee;
-    out.total_due = b.agreed_amount ? Number(b.agreed_amount) + s0.booking_fee : null;
+    out.service_fee = pay && pay.status !== 'failed' && pay.status !== 'pending' ? Math.max(0, Number(pay.amount) - Number(b.agreed_amount || 0)) : core.feeFor(s0, core.curOf(b));
+    out.total_due = b.agreed_amount ? Number(b.agreed_amount) + core.feeFor(s0, core.curOf(b)) : null;
+    out.currency = core.curOf(b);
     const { data: hist } = await db.from('svc_status_history').select('to_status, note, actor_type, created_at').eq('booking_id', b.id).order('id');
     out.history = hist || [];
     const { data: rv } = await db.from('svc_reviews').select('rating, comment').eq('booking_id', b.id).maybeSingle();
@@ -186,9 +187,20 @@ module.exports = function mountRoutes(app, db, core, extra) {
       db.from('svc_subcategories').select('*').eq('active', true).order('sort'),
       db.from('svc_vehicle_types').select('*').eq('active', true).order('rank'),
     ]);
-    res.json({ enabled: s.enabled, booking_fee: s.booking_fee, pilot_cities: s.pilot_cities, accept_window_minutes: s.accept_window_minutes, cancel_policy: s.cancel_policy,
+    res.json({ enabled: s.enabled, booking_fee: s.booking_fee, booking_fee_gh: s.booking_fee_gh, min_payout: s.min_payout, min_payout_gh: s.min_payout_gh, pilot_cities: s.pilot_cities, accept_window_minutes: s.accept_window_minutes, cancel_policy: s.cancel_policy,
       categories: c.data || [], subcategories: sc.data || [], vehicle_types: v.data || [],
-      price_bands: { moving: pick(s.price_rules.moving, ['min_per_km', 'max_per_km']), cleaning: pick(s.price_rules.cleaning, ['min_per_room', 'max_per_room']), fumigation: pick(s.price_rules.fumigation, ['min_per_room', 'max_per_room']) } });
+      price_bands: { moving: pick(s.price_rules.moving, ['min_per_km', 'max_per_km']), cleaning: pick(s.price_rules.cleaning, ['min_per_room', 'max_per_room']), fumigation: pick(s.price_rules.fumigation, ['min_per_room', 'max_per_room']) },
+      price_bands_gh: (function () { const R = L.rules(Object.assign({ __currency: 'GHS' }, s.price_rules_gh)); return { moving: pick(R.moving, ['min_per_km', 'max_per_km']), cleaning: pick(R.cleaning, ['min_per_room', 'max_per_room']), fumigation: pick(R.fumigation, ['min_per_room', 'max_per_room']) }; })() });
+  }));
+  // Ghana payout choices: mobile money (codes Flutterwave uses for GHS transfers) plus the Ghana bank list, cached for a day.
+  let ghBanks = null, ghBanksAt = 0;
+  app.get(base + '/payout-options/gh', wrap(async function (req, res) {
+    if (!ghBanks || Date.now() - ghBanksAt > 86400000) {
+      let banks = [];
+      try { const r = await core.flwCall('GET', '/banks/GH'); if (r.ok && Array.isArray(r.json.data)) banks = r.json.data.map(function (x) { return { code: String(x.code), name: x.name }; }); } catch (e) { /* mobile money still works */ }
+      ghBanks = banks; ghBanksAt = banks.length ? Date.now() : 0;
+    }
+    res.json({ mobile_money: [{ code: 'MTN', name: 'MTN Mobile Money' }, { code: 'VDF', name: 'Vodafone Cash' }, { code: 'ATL', name: 'AirtelTigo Money' }], banks: ghBanks || [] });
   }));
   // Which states and cities have at least one verified provider, so the app can say "not yet available in your state".
   app.get(base + '/coverage', wrap(async function (req, res) {
@@ -252,7 +264,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
     await userFrom(req);
     const q = str(req.query.q, 150);
     if (!q || q.length < 3) fail(400, 'Type at least 3 characters');
-    const data = await geoFetch('/search?format=jsonv2&addressdetails=1&limit=6&countrycodes=ng&q=' + encodeURIComponent(q));
+    const want = String(req.query.country || '').toLowerCase();
+    const cc = want === 'ng' || want === 'gh' ? want : 'ng,gh';      // Nigeria and Ghana, or just the one the customer chose
+    const data = await geoFetch('/search?format=jsonv2&addressdetails=1&limit=6&countrycodes=' + cc + '&q=' + encodeURIComponent(q));
     res.json((Array.isArray(data) ? data : []).filter(function (x) { return isFinite(parseFloat(x.lat)); }).map(place));
   }));
   app.get(base + '/reverse', geoLimit, wrap(async function (req, res) {
@@ -312,8 +326,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const vts = await core.vehicleTypes();
     const rank = category === 'moving' ? L.minVehicleRank(details, vts) : null;
     const veh = rank ? (vts.find(function (v) { return v.rank === rank; }) || {}).code : null;
-    const est = L.estimateRange(category, details, route.distance_km || 0, veh, s.price_rules);
-    res.json({ low: est.low, high: est.high, service_fee: s.booking_fee, is_estimate: true, distance_km: route.distance_km, distance_source: route.distance_source, recommended_vehicle: veh,
+    const cur = core.curOf({ state: req.body.state });
+    const est = L.estimateRange(category, details, route.distance_km || 0, veh, core.rulesFor(s, cur));
+    res.json({ currency: cur, low: est.low, high: est.high, service_fee: core.feeFor(s, cur), is_estimate: true, distance_km: route.distance_km, distance_source: route.distance_source, recommended_vehicle: veh,
       note: 'This is an estimate. The confirmed price is shown once a provider accepts or quotes.' });
   }));
 
@@ -343,7 +358,8 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const s = await core.settings();
     const draft = await draftBooking(req.body, s);
     const opts = await core.priceOptions(draft);
-    res.json({ service_fee: s.booking_fee, count: opts.length, options: opts.map(function (o) { return publicOption(o, s.booking_fee); }) });
+    const cur = core.curOf(draft), fee = core.feeFor(s, cur);
+    res.json({ currency: cur, service_fee: fee, count: opts.length, options: opts.map(function (o) { return publicOption(o, fee); }) });
   }));
   // Same, for an existing booking whose chosen provider could not do it.
   app.get(base + '/bookings/:id/options', wrap(async function (req, res) {
@@ -353,7 +369,8 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const s = await core.settings();
     const { data: prior } = await db.from('svc_booking_offers').select('provider_id').eq('booking_id', b.id);
     const opts = await core.priceOptions(b, new Set((prior || []).map(function (o) { return o.provider_id; })));
-    res.json({ service_fee: s.booking_fee, count: opts.length, options: opts.map(function (o) { return publicOption(o, s.booking_fee); }) });
+    const cur = core.curOf(b), fee = core.feeFor(s, cur);
+    res.json({ currency: cur, service_fee: fee, count: opts.length, options: opts.map(function (o) { return publicOption(o, fee); }) });
   }));
   app.post(base + '/bookings/:id/choose', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);
@@ -416,7 +433,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     }
     const vts = await core.vehicleTypes();
     const rank = category === 'moving' ? L.minVehicleRank(details, vts) : null;
-    const est = L.estimateRange(category, details, route.distance_km || 0, rank ? (vts.find(function (v) { return v.rank === rank; }) || {}).code : null, s.price_rules);
+    const est = L.estimateRange(category, details, route.distance_km || 0, rank ? (vts.find(function (v) { return v.rank === rank; }) || {}).code : null, core.rulesFor(s, core.curOf({ state: req.body.state })));
     const row = {
       ref: await newRef(), customer_id: user.id, category_id: category, subcategory_code: sub, status: 'REQUESTED', pricing_mode: mode,
       state: str(req.body.state, 80), city: city, address: address, lat: route.lat, lng: route.lng,
@@ -498,7 +515,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     await db.from('svc_booking_offers').update({ status: 'accepted', responded_at: new Date().toISOString() }).eq('booking_id', b.id).eq('provider_id', q.provider_id);
     await db.from('svc_booking_offers').update({ status: 'withdrawn' }).eq('booking_id', b.id).neq('provider_id', q.provider_id).in('status', ['offered', 'quoted']);
     const { data: prov } = await db.from('svc_providers').select('user_id').eq('id', q.provider_id).maybeSingle();
-    if (prov) await core.notify(prov.user_id, 'provider', b.id, 'booking_accepted', 'Your quotation was accepted: ' + b.ref, 'The customer accepted your quotation of NGN ' + Number(q.amount).toLocaleString() + '. You will be notified when they pay.', { ref: b.ref });
+    if (prov) await core.notify(prov.user_id, 'provider', b.id, 'booking_accepted', 'Your quotation was accepted: ' + b.ref, 'The customer accepted your quotation of ' + core.money(core.curOf(b), q.amount) + '. You will be notified when they pay.', { ref: b.ref });
     res.json({ success: true });
   }));
   app.post(base + '/bookings/:id/pay', writeLimit, wrap(async function (req, res) {
@@ -510,10 +527,11 @@ module.exports = function mountRoutes(app, db, core, extra) {
     } else if (b.status !== 'PAYMENT_PENDING') fail(400, 'This booking is not ready for payment');
     if (!(Number(b.agreed_amount) > 0)) fail(400, 'No confirmed price yet');
     const s = await core.settings();
-    const total = Math.round((Number(b.agreed_amount) + s.booking_fee) * 100) / 100;      // price + GetHome service fee, shown to the customer first
-    await db.from('svc_bookings').update({ booking_fee: s.booking_fee }).eq('id', b.id);
+    const cur = core.curOf(b), fee = core.feeFor(s, cur);
+    const total = Math.round((Number(b.agreed_amount) + fee) * 100) / 100;      // price + GetHome service fee, shown to the customer first
+    await db.from('svc_bookings').update({ booking_fee: fee }).eq('id', b.id);
     const link = await core.createPaymentLink(b, user, total);
-    res.json(Object.assign({ job_price: Number(b.agreed_amount), service_fee: s.booking_fee, total: total }, link));
+    res.json(Object.assign({ job_price: Number(b.agreed_amount), service_fee: fee, total: total, currency: cur }, link));
   }));
   // Reconcile after returning from the payment page (covers a delayed webhook). Same idempotent handler.
   app.post(base + '/bookings/:id/verify-payment', writeLimit, wrap(async function (req, res) {
@@ -656,16 +674,16 @@ module.exports = function mountRoutes(app, db, core, extra) {
   }));
 
   // ───────── providers ─────────
-  function cleanChildren(category, body, s) {
+  function cleanChildren(category, body, s, cur) {
     const services = (Array.isArray(body.services) ? body.services : []).slice(0, 30).map(function (x) {
       return { subcategory_code: str(x.subcategory_code, 60), base_price: num(x.base_price, 0, 50000000) || 0, unit_price: num(x.unit_price, 0, 50000000) || 0, quote_only: bool(x.quote_only), active: x.active !== false,
         extras: { electronics: num(x.extras && x.extras.electronics, 0, 5000000) || 0, stairs: num(x.extras && x.extras.stairs, 0, 5000000) || 0, heavy: num(x.extras && x.extras.heavy, 0, 5000000) || 0 } };
     }).filter(function (x) { return x.subcategory_code; });
-    const rules = s.price_rules[category === 'moving' ? 'moving' : category] || {};
+    const rules = (cur === 'GHS' ? s.price_rules_gh : s.price_rules)[category === 'moving' ? 'moving' : category] || (cur === 'GHS' ? L.DEFAULT_RULES_GHS : {})[category] || {};
     const lo = category === 'moving' ? rules.min_per_km : rules.min_per_room, hi = category === 'moving' ? rules.max_per_km : rules.max_per_room;
     services.forEach(function (x) {
       if (!x.quote_only && x.unit_price && lo !== undefined && (x.unit_price < lo || x.unit_price > hi)) {
-        fail(400, 'Your ' + (category === 'moving' ? 'price per km' : 'price per room') + ' must be between NGN ' + lo + ' and NGN ' + hi + ' (GetHome approved range). Choose "quotation only" for custom pricing.');
+        fail(400, 'Your ' + (category === 'moving' ? 'price per km' : 'price per room') + ' must be between ' + cur + ' ' + lo + ' and ' + cur + ' ' + hi + ' (GetHome approved range). Choose "quotation only" for custom pricing.');
       }
     });
     const vehicles = (Array.isArray(body.vehicles) ? body.vehicles : []).slice(0, 20).map(function (v) {
@@ -708,7 +726,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const f = PROFILE_FIELDS(req.body);
     if (!f.full_name || !f.phone) fail(400, 'Your name and phone number are required');
     if (!f.id_type || !f.id_number) fail(400, 'Identity type and number are required');
-    const ch = cleanChildren(category, req.body, s);
+    const ch = cleanChildren(category, req.body, s, core.curOf({ state: f.base_state || (req.body.areas && req.body.areas[0] && req.body.areas[0].state) }));
     if (!ch.services.length) fail(400, 'Select at least one service you offer');
     if (!ch.areas.length) fail(400, 'Add at least one area you cover');
     if (category === 'moving' && !ch.vehicles.length) fail(400, 'Add at least one vehicle');
@@ -737,7 +755,16 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const user = await userFrom(req);
     const s = await core.settings();
     const { data } = await db.from('svc_providers').select('*, svc_provider_services(*), svc_provider_vehicles(*), svc_provider_areas(*), svc_provider_availability(*), svc_provider_routes(*), svc_provider_documents(id, doc_type, status, note, uploaded_at)').eq('user_id', user.id);
-    res.json({ commission_pct: s.commission_pct, required_documents: REQUIRED_DOCS, providers: data || [] });
+    // Agents and agencies already gave their ID when they registered, so we hand it back to pre-fill the form. Normal accounts get nothing and must enter it.
+    let known = null;
+    try {
+      const { data: ag } = await db.from('agents').select('agent_type, nin_number, ghana_card_number, cac_number').eq('id', user.id).maybeSingle();
+      if (ag) {
+        const idNum = ag.nin_number || ag.ghana_card_number || '';
+        known = { id_type: ag.nin_number ? 'NIN' : (ag.ghana_card_number ? 'Ghana Card' : ''), id_number: idNum, cac_number: ag.cac_number || '', agent_type: ag.agent_type || 'agent' };
+      }
+    } catch (e) { known = null; }
+    res.json({ commission_pct: s.commission_pct, required_documents: REQUIRED_DOCS, providers: data || [], known_identity: known });
   }));
   app.put(base + '/providers/:pid', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);
@@ -748,9 +775,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const patch = {};
     Object.keys(f).forEach(function (k) { if (req.body[k] !== undefined && f[k] !== null) patch[k] = f[k]; });
     ['bank_name', 'bank_code', 'account_number', 'account_name'].forEach(function (k) { if (req.body[k] !== undefined) patch[k] = str(req.body[k], 80); });
-    if (patch.account_number && !/^\d{10}$/.test(patch.account_number)) fail(400, 'Account number must be 10 digits');
+    if (patch.account_number && !(core.curOf({ state: patch.base_state || prov.base_state }) === 'GHS' ? /^\d{9,16}$/ : /^\d{10}$/).test(patch.account_number)) fail(400, core.curOf({ state: patch.base_state || prov.base_state }) === 'GHS' ? 'Enter a valid mobile money number or bank account number' : 'Account number must be 10 digits');
     patch.updated_at = new Date().toISOString();
-    const ch = cleanChildren(prov.category_id, req.body, s);
+    const ch = cleanChildren(prov.category_id, req.body, s, core.curOf({ state: patch.base_state || prov.base_state || (req.body.areas && req.body.areas[0] && req.body.areas[0].state) }));
     const which = ['services', 'vehicles', 'areas', 'availability', 'routes'].filter(function (k) { return req.body[k] !== undefined; });
     if (which.indexOf('services') !== -1 && !ch.services.length) fail(400, 'Keep at least one service');
     if (which.indexOf('areas') !== -1 && !ch.areas.length) fail(400, 'Keep at least one area');
@@ -811,11 +838,11 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const user = await userFrom(req);
     const prov = await ownProvider(user, req.params.pid);
     const s = await core.settings();
-    const { data, error } = await db.rpc('svc_request_payout', { p_provider: prov.id, p_reference: 'GHSVP-' + prov.id.slice(0, 8).toUpperCase() + '-' + Date.now().toString(36).toUpperCase(), p_min: s.min_payout });
+    const { data, error } = await db.rpc('svc_request_payout', { p_provider: prov.id, p_reference: 'GHSVP-' + prov.id.slice(0, 8).toUpperCase() + '-' + Date.now().toString(36).toUpperCase(), p_min: core.minPayoutFor(s, await core.providerCur(prov.id)) });
     if (error) {
       const m = error.message || '';
       if (m.indexOf('bank details') !== -1) fail(400, 'Add your bank details first');
-      if (m.indexOf('minimum') !== -1) fail(400, 'You need at least NGN ' + s.min_payout.toLocaleString() + ' available to withdraw');
+      if (m.indexOf('minimum') !== -1) fail(400, 'You need at least ' + core.money(await core.providerCur(prov.id), core.minPayoutFor(s, await core.providerCur(prov.id))) + ' available to withdraw');
       if (m.indexOf('not verified') !== -1) fail(403, 'Your account must be verified');
       console.error('svc payout request:', m); fail(500, 'Could not request the withdrawal');
     }
@@ -834,7 +861,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (!offer) fail(409, 'This request has expired or is no longer available');
     const s = await core.settings();
     const vehicle = offer.vehicle_id ? (prov.svc_provider_vehicles || []).find(function (v) { return v.id === offer.vehicle_id; }) : null;
-    const price = core.providerPrice(b, { services: prov.svc_provider_services }, vehicle, s.price_rules);
+    const price = core.providerPrice(b, { services: prov.svc_provider_services }, vehicle, core.rulesFor(s, core.curOf(b)));
     // The conditional update is the lock: only one provider can move MATCHING+unassigned to PROVIDER_ACCEPTED.
     const { data: won, error } = await db.from('svc_bookings').update({ provider_id: prov.id, vehicle_id: vehicle ? vehicle.id : null, agreed_amount: price.amount, status: 'PROVIDER_ACCEPTED', offer_expires_at: null, updated_at: new Date().toISOString() })
       .eq('id', b.id).eq('status', 'MATCHING').eq('pricing_mode', 'instant').is('provider_id', null).select().maybeSingle();
@@ -843,7 +870,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     await core.history(b.id, 'MATCHING', 'PROVIDER_ACCEPTED', 'provider', user.id, 'Accepted by ' + (prov.business_name || prov.full_name));
     await db.from('svc_booking_offers').update({ status: 'accepted', responded_at: new Date().toISOString() }).eq('id', offer.id);
     await db.from('svc_booking_offers').update({ status: 'withdrawn' }).eq('booking_id', b.id).neq('id', offer.id).in('status', ['offered', 'quoted']);
-    await notifyCustomer(b, 'provider_accepted', 'Provider found: ' + b.ref, (prov.business_name || prov.full_name) + ' accepted your booking. Price: NGN ' + Number(price.amount).toLocaleString() + '. Open GetHome Services to confirm and pay.');
+    await notifyCustomer(b, 'provider_accepted', 'Provider found: ' + b.ref, (prov.business_name || prov.full_name) + ' accepted your booking. Price: ' + core.money(core.curOf(b), price.amount) + '. Open GetHome Services to confirm and pay.');
     res.json({ success: true, agreed_amount: price.amount, earnings: Math.round(price.amount * (1 - s.commission_pct / 100)) });
   }));
   app.post(base + '/jobs/:id/reject', writeLimit, wrap(async function (req, res) {
@@ -870,7 +897,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const up = await db.from('svc_booking_quotes').upsert([{ booking_id: b.id, provider_id: prov.id, amount: amount, message: str(req.body.message, 800), eta: str(req.body.eta, 100), vehicle_id: offer.vehicle_id, status: 'submitted' }], { onConflict: 'booking_id,provider_id' });
     if (up.error) fail(500, 'Could not send the quotation');
     await db.from('svc_booking_offers').update({ status: 'quoted', responded_at: new Date().toISOString() }).eq('id', offer.id);
-    await notifyCustomer(b, 'quote_received', 'New quotation: ' + b.ref, (prov.business_name || prov.full_name) + ' quoted NGN ' + Number(amount).toLocaleString() + ' for your booking. Compare quotations in GetHome Services.');
+    await notifyCustomer(b, 'quote_received', 'New quotation: ' + b.ref, (prov.business_name || prov.full_name) + ' quoted ' + core.money(core.curOf(b), amount) + ' for your booking. Compare quotations in GetHome Services.');
     res.json({ success: true });
   }));
   app.post(base + '/jobs/:id/en-route', writeLimit, wrap(async function (req, res) {

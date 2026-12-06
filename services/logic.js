@@ -207,8 +207,22 @@ const DEFAULT_RULES = {
   cleaning: { base: 12000, per_room: 4000, min_per_room: 1500, max_per_room: 15000, frequency_discount_pct: 10, estimate_spread_pct: 25 },
   fumigation: { base: 15000, per_room: 3500, min_per_room: 1500, max_per_room: 12000, estimate_spread_pct: 25, severity_multiplier: { low: 1, medium: 1.3, high: 1.7 } },
 };
+// Ghana (cedi) defaults. Admin overrides live in svc_price_rules_gh. Amounts are in GHS, not converted from naira.
+const DEFAULT_RULES_GHS = {
+  moving: { base: 200, per_km: 5, min_per_km: 2, max_per_km: 15, load_unload: 100, extra_worker: 50, packing: 120, estimate_spread_pct: 20,
+    vehicle_multiplier: { small_van: 1, pickup: 1.2, small_truck: 1.8, medium_truck: 2.6, large_truck: 3.6, heavy_truck: 5 } },
+  cleaning: { base: 150, per_room: 50, min_per_room: 20, max_per_room: 200, frequency_discount_pct: 10, estimate_spread_pct: 25 },
+  fumigation: { base: 200, per_room: 45, min_per_room: 20, max_per_room: 160, estimate_spread_pct: 25, severity_multiplier: { low: 1, medium: 1.3, high: 1.7 } },
+};
+const GH_REGIONS = ['greater accra', 'ashanti', 'western', 'western north', 'central', 'eastern', 'volta', 'oti', 'northern', 'savannah', 'north east', 'upper east', 'upper west', 'bono', 'bono east', 'ahafo'];
+// 'GHS' for a Ghana region, else 'NGN'. Accepts "Greater Accra Region", "Greater Accra", etc.
+function currencyOfState(state) {
+  const t = String(state || "").toLowerCase().replace(/\s*region\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  return t && GH_REGIONS.indexOf(t) !== -1 ? 'GHS' : 'NGN';
+}
 function rules(custom) {
-  const out = JSON.parse(JSON.stringify(DEFAULT_RULES));
+  const ghs = !!(custom && custom.__currency === 'GHS');
+  const out = JSON.parse(JSON.stringify(ghs ? DEFAULT_RULES_GHS : DEFAULT_RULES));
   Object.keys(custom || {}).forEach(function (k) { if (out[k]) Object.assign(out[k], custom[k]); });
   return out;
 }
@@ -257,7 +271,7 @@ function priceFor(category, details, distanceKm, rate, vehicle, customRules) {
       const off = amount * (R.frequency_discount_pct || 0) / 100; amount -= off; parts.push(['Recurring discount', -off]);
     }
   }
-  amount = roundUp(amount, 100);
+  amount = roundUp(amount, customRules && customRules.__currency === 'GHS' ? 1 : 100);
   return { amount: amount, breakdown: parts.map(function (p) { return { label: p[0], amount: Math.round(p[1]) }; }), is_estimate: false };
 }
 // Platform-level range shown BEFORE a provider is chosen. Always flagged as an estimate.
@@ -266,7 +280,8 @@ function estimateRange(category, details, distanceKm, minRankVehicle, customRule
   const veh = category === 'moving' ? { vehicle_type: minRankVehicle || 'small_truck' } : null;
   const mid = priceFor(category, details, distanceKm, {}, veh, customRules).amount;
   const spread = (R.estimate_spread_pct || 20) / 100;
-  return { low: roundUp(mid * (1 - spread), 500), high: roundUp(mid * (1 + spread), 500), is_estimate: true };
+  const step = customRules && customRules.__currency === 'GHS' ? 5 : 500;
+  return { low: roundUp(mid * (1 - spread), step), high: roundUp(mid * (1 + spread), step), is_estimate: true };
 }
 // Finds the provider's own price for a route. A route is { from_area, to_area, vehicle_type, price, active }.
 // fromText / toText are the customer's pickup and destination text (area name + address). An area matches when its
@@ -290,4 +305,4 @@ function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, Number(n))); }
 function genCode(n) { let s = ''; for (let i = 0; i < (n || 4); i++) s += Math.floor(Math.random() * 10); return s; }
 
 module.exports = { STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, cancellationSettlement, bearingDeg, areaDistance, scheduledStart, haversineKm, roadDistanceKm,
-  minVehicleRank, vehicleFits, routePriceFor, eligibility, matchProviders, inWindow, priceFor, estimateRange, rules, DEFAULT_RULES, genCode, roundUp };
+  minVehicleRank, vehicleFits, routePriceFor, eligibility, matchProviders, inWindow, priceFor, estimateRange, rules, DEFAULT_RULES, DEFAULT_RULES_GHS, GH_REGIONS, currencyOfState, genCode, roundUp };

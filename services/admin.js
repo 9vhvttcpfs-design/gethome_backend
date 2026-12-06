@@ -160,7 +160,7 @@ module.exports = function mountAdmin(app, db, core) {
     await core.history(b.id, 'MATCHING', 'PROVIDER_ACCEPTED', 'admin', req.admin.id, 'Assigned to ' + (p.business_name || p.full_name));
     await db.from('svc_booking_offers').update({ status: 'withdrawn' }).eq('booking_id', b.id).in('status', ['offered', 'quoted']);
     await db.from('svc_booking_offers').upsert([{ booking_id: b.id, provider_id: p.id, status: 'accepted', proposed_amount: amount, expires_at: new Date().toISOString(), responded_at: new Date().toISOString() }], { onConflict: 'booking_id,provider_id' });
-    await core.notify(b.customer_id, 'customer', b.id, 'provider_accepted', 'Provider found: ' + b.ref, (p.business_name || p.full_name) + ' will handle your booking. Price: NGN ' + amount.toLocaleString() + '. Open GetHome Services to confirm and pay.', { ref: b.ref });
+    await core.notify(b.customer_id, 'customer', b.id, 'provider_accepted', 'Provider found: ' + b.ref, (p.business_name || p.full_name) + ' will handle your booking. Price: ' + core.money(core.curOf(b), amount) + '. Open GetHome Services to confirm and pay.', { ref: b.ref });
     await core.notify(p.user_id, 'provider', b.id, 'booking_accepted', 'Job assigned: ' + b.ref, 'GetHome assigned you booking ' + b.ref + '. You will be notified when the customer pays.', { ref: b.ref });
     await act(req, 'assign', 'booking', b.id, { provider_id: p.id, amount: amount });
     res.json({ success: true });
@@ -224,7 +224,7 @@ module.exports = function mountAdmin(app, db, core) {
     }
     await db.from('svc_disputes').update({ status: status, resolution_note: note, refund_amount: refundAmt || null, resolved_by: req.admin.id, resolved_at: new Date().toISOString() }).eq('id', d.id);
     await act(req, 'dispute_' + outcome, 'dispute', d.id, { refund: refundAmt });
-    await core.notify(b.customer_id, 'customer', b.id, 'dispute_resolved', 'Your report was resolved: ' + b.ref, 'Outcome: ' + outcome + (refundAmt ? '. Refund: NGN ' + refundAmt.toLocaleString() : '') + (note ? '. ' + note : ''), { ref: b.ref });
+    await core.notify(b.customer_id, 'customer', b.id, 'dispute_resolved', 'Your report was resolved: ' + b.ref, 'Outcome: ' + outcome + (refundAmt ? '. Refund: ' + core.money(core.curOf(b), refundAmt) : '') + (note ? '. ' + note : ''), { ref: b.ref });
     const { data: prov } = await db.from('svc_providers').select('user_id').eq('id', b.provider_id).maybeSingle();
     if (prov) await core.notify(prov.user_id, 'provider', b.id, 'dispute_resolved', 'Dispute resolved: ' + b.ref, 'Outcome: ' + outcome + (note ? '. ' + note : ''), { ref: b.ref });
     res.json({ success: true });
@@ -314,7 +314,7 @@ module.exports = function mountAdmin(app, db, core) {
     await act(req, ok ? 'payout_marked_paid' : 'payout_marked_failed', 'payout', req.params.id, { note: req.body.note });
     const { data: p } = await db.from('svc_payouts').select('amount, provider_id').eq('id', req.params.id).maybeSingle();
     const { data: prov } = p ? await db.from('svc_providers').select('user_id').eq('id', p.provider_id).maybeSingle() : { data: null };
-    if (prov) await core.notify(prov.user_id, 'provider', null, 'payout_update', ok ? 'Payout sent' : 'Payout not completed', ok ? 'NGN ' + Number(p.amount).toLocaleString() + ' has been paid to your bank account.' : 'Your payout was not completed and the amount is back in your balance.', {});
+    if (prov) await core.notify(prov.user_id, 'provider', null, 'payout_update', ok ? 'Payout sent' : 'Payout not completed', ok ? core.money(await core.providerCur(p.provider_id), p.amount) + ' has been paid to your account.' : 'Your payout was not completed and the amount is back in your balance.', {});
     res.json({ success: true });
   }));
   app.post(base + '/payouts/:id/reject', guard, wrap(async function (req, res) {
@@ -326,7 +326,7 @@ module.exports = function mountAdmin(app, db, core) {
   }));
 
   // ───────── configuration ─────────
-  const NUMERIC = { svc_commission_pct: [0, 100], svc_accept_window_minutes: [1, 240], svc_quote_window_hours: [1, 168], svc_auto_confirm_hours: [1, 336], svc_min_payout: [0, 10000000], svc_booking_fee: [0, 100000] };
+  const NUMERIC = { svc_commission_pct: [0, 100], svc_accept_window_minutes: [1, 240], svc_quote_window_hours: [1, 168], svc_auto_confirm_hours: [1, 336], svc_min_payout: [0, 10000000], svc_booking_fee: [0, 100000], svc_min_payout_gh: [0, 1000000], svc_booking_fee_gh: [0, 10000] };
   app.get(base + '/config', guard, wrap(async function (req, res) {
     const s = await core.settings(true);
     const [c, sc, v] = await Promise.all([db.from('svc_categories').select('*').order('sort'), db.from('svc_subcategories').select('*').order('sort'), db.from('svc_vehicle_types').select('*').order('rank')]);
@@ -347,7 +347,7 @@ module.exports = function mountAdmin(app, db, core) {
       rows.push({ setting_key: 'svc_radius_steps_km', setting_value: steps.join(',') });
     }
     if (b.svc_pilot_cities !== undefined) rows.push({ setting_key: 'svc_pilot_cities', setting_value: String(b.svc_pilot_cities).slice(0, 300) });
-    ['svc_cancel_policy', 'svc_price_rules', 'svc_templates'].forEach(function (k) {
+    ['svc_cancel_policy', 'svc_price_rules', 'svc_price_rules_gh', 'svc_templates'].forEach(function (k) {
       if (b[k] === undefined) return;
       const v = typeof b[k] === 'string' ? safeJson(b[k]) : b[k];
       if (!v || typeof v !== 'object' || Array.isArray(v)) bad(400, k + ' must be a JSON object');
