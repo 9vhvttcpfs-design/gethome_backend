@@ -19,7 +19,10 @@ create index if not exists idx_svc_routes_provider on svc_provider_routes (provi
 alter table svc_provider_routes enable row level security;
 
 -- The customer's chosen provider, and the pickup / destination area names used to match route prices.
+-- preferred_provider_id is deliberately a plain uuid (no foreign key): a second foreign key from svc_bookings to
+-- svc_providers would make every existing embedded query (svc_providers(...) inside svc_bookings) ambiguous.
 alter table svc_bookings
-  add column if not exists preferred_provider_id uuid references svc_providers(id),
+  add column if not exists preferred_provider_id uuid,
   add column if not exists pickup_area text,
   add column if not exists dest_area text;
+alter table svc_bookings drop constraint if exists svc_bookings_preferred_provider_id_fkey;   -- in case an earlier draft added it

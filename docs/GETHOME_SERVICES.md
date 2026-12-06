@@ -102,3 +102,6 @@ and API access-control tests with a stub database.
 - **Route area matching** is by name: the route's "from" and "to" must appear in the customer's pickup/destination area or address (the map fills the area name). Providers should use the area names customers see.
 - **Registration.** The site footer has "Register as a mover / moving company" and "Register as a cleaner / cleaning company". Cleaners can tick "I also offer fumigation"; they are then taken to add fumigation details (safety procedures, approved products, permit). It is the same account with a second provider profile. Fumigation jobs only go to providers with an approved permit.
 - Quote mode ("request quotations") is unchanged for complicated jobs. Quotation-only services are not shown in the price comparison.
+
+## Readiness check (read-only)
+On staging, with the real environment variables set, run `node scripts/services-check.js`. It only reads: it confirms the tables and new columns exist, the seed data and settings are present, the `service-files` bucket exists and is private, the bookings-to-providers embed still works, and Flutterwave accepts the key (and says whether it is a TEST or LIVE key). It creates and charges nothing. A real payment, refund and payout still need to be tested by hand with Flutterwave TEST keys.

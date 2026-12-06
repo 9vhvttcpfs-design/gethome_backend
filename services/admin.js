@@ -60,7 +60,7 @@ module.exports = function mountAdmin(app, db, core) {
   }));
   app.get(base + '/providers/:id', guard, wrap(async function (req, res) {
     if (!isUuid(req.params.id)) bad(400, 'Invalid id');
-    const { data: p } = await db.from('svc_providers').select('*, svc_provider_services(*), svc_provider_vehicles(*), svc_provider_areas(*), svc_provider_availability(*), svc_provider_documents(*)').eq('id', req.params.id).maybeSingle();
+    const { data: p } = await db.from('svc_providers').select('*, svc_provider_services(*), svc_provider_vehicles(*), svc_provider_areas(*), svc_provider_availability(*), svc_provider_routes(*), svc_provider_documents(*)').eq('id', req.params.id).maybeSingle();
     if (!p) bad(404, 'Provider not found');
     const paths = [].concat((p.svc_provider_documents || []).map(function (d) { return d.file_path; }), [].concat.apply([], (p.svc_provider_vehicles || []).map(function (v) { return [].concat(v.photo_paths || [], v.doc_paths || []); })));
     const urls = await core.signPaths(paths, 900);
@@ -114,12 +114,17 @@ module.exports = function mountAdmin(app, db, core) {
 
   // ───────── bookings ─────────
   app.get(base + '/bookings', guard, wrap(async function (req, res) {
-    let q = db.from('svc_bookings').select('id, ref, category_id, subcategory_code, status, pricing_mode, city, state, scheduled_date, agreed_amount, estimate_low, estimate_high, provider_id, customer_id, search_round, created_at, svc_providers(business_name, full_name)').order('created_at', { ascending: false }).limit(300);
+    let q = db.from('svc_bookings').select('id, ref, category_id, subcategory_code, status, pricing_mode, city, state, scheduled_date, agreed_amount, estimate_low, estimate_high, provider_id, preferred_provider_id, customer_id, search_round, created_at, svc_providers(business_name, full_name)').order('created_at', { ascending: false }).limit(300);
     ['status', 'category', 'provider'].forEach(function (k) { if (req.query[k]) q = q.eq(k === 'category' ? 'category_id' : k === 'provider' ? 'provider_id' : 'status', String(req.query[k])); });
     if (req.query.city) q = q.ilike('city', '%' + String(req.query.city).replace(/[%,]/g, '') + '%');
     if (req.query.q) q = q.ilike('ref', '%' + String(req.query.q).replace(/[%,]/g, '') + '%');
     const { data } = await q;
-    res.json(data || []);
+    const rows = data || [];
+    // The customer's chosen provider (kept as a plain id, so it is looked up separately).
+    const pids = Array.from(new Set(rows.map(function (r) { return r.preferred_provider_id; }).filter(Boolean)));
+    const names = {};
+    if (pids.length) { const { data: ps } = await db.from('svc_providers').select('id, business_name, full_name').in('id', pids); (ps || []).forEach(function (p) { names[p.id] = p.business_name || p.full_name; }); }
+    res.json(rows.map(function (r) { return Object.assign({}, r, { chosen_provider_name: r.preferred_provider_id ? (names[r.preferred_provider_id] || null) : null }); }));
   }));
   app.get(base + '/bookings/:id', guard, wrap(async function (req, res) {
     if (!isUuid(req.params.id)) bad(400, 'Invalid id');
@@ -133,7 +138,9 @@ module.exports = function mountAdmin(app, db, core) {
       db.from('profiles').select('full_name, email, phone').eq('id', b.customer_id).maybeSingle(),
     ]);
     const photos = await core.signPaths([].concat(b.photo_paths || [], b.completion_photo_paths || [], b.before_photo_paths || []), 900);
-    res.json({ booking: b, customer: cust.data, history: hist.data || [], payments: pay.data || [], commission: comm.data, offers: offers.data || [], quotes: quotes.data || [], disputes: disp.data || [], refunds: refunds.data || [], messages: msgs.data || [],
+    let chosen = null;
+    if (b.preferred_provider_id) { const { data: cp } = await db.from('svc_providers').select('id, business_name, full_name').eq('id', b.preferred_provider_id).maybeSingle(); if (cp) chosen = { id: cp.id, name: cp.business_name || cp.full_name }; }
+    res.json({ chosen_provider: chosen, booking: b, customer: cust.data, history: hist.data || [], payments: pay.data || [], commission: comm.data, offers: offers.data || [], quotes: quotes.data || [], disputes: disp.data || [], refunds: refunds.data || [], messages: msgs.data || [],
       photo_urls: (b.photo_paths || []).map(function (p) { return photos[p]; }).filter(Boolean), completion_photo_urls: (b.completion_photo_paths || []).map(function (p) { return photos[p]; }).filter(Boolean), before_photo_urls: (b.before_photo_paths || []).map(function (p) { return photos[p]; }).filter(Boolean) });
   }));
   // Manual assignment: admin picks a verified provider and the price; the customer then confirms and pays.
