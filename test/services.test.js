@@ -194,3 +194,26 @@ test('compass bearing: north 0, east 90, south 180, west 270', () => {
   assert.equal(Math.round(L.bearingDeg(9, 7, 9, 6)), 270);
   assert.equal(L.bearingDeg(null, 7, 9, 6), null);
 });
+
+test('route price: the provider\'s own route price replaces base + distance, vehicle-specific wins, extras are added', () => {
+  const L = require('../services/logic');
+  const routes = [
+    { from_area: 'Kuje', to_area: 'Lugbe', vehicle_type: null, price: 14000, active: true },
+    { from_area: 'Kuje', to_area: 'Guzape', vehicle_type: null, price: 21000, active: true },
+    { from_area: 'Kuje', to_area: 'Lugbe', vehicle_type: 'pickup', price: 12000, active: true },
+    { from_area: 'Kuje', to_area: 'Wuse', vehicle_type: null, price: 9000, active: false },
+  ];
+  assert.equal(L.routePriceFor(routes, 'small_truck', 'Kuje, Abuja', 'Lugbe Estate'), 14000);
+  assert.equal(L.routePriceFor(routes, 'pickup', 'Kuje', 'Lugbe'), 12000);            // vehicle-specific beats any-vehicle
+  assert.equal(L.routePriceFor(routes, 'small_truck', 'Kuje', 'Guzape, Abuja'), 21000); // a farther destination costs more
+  assert.equal(L.routePriceFor(routes, 'small_truck', 'Kuje', 'Wuse'), null);          // inactive route ignored
+  assert.equal(L.routePriceFor(routes, 'small_truck', 'Gwarinpa', 'Lugbe'), null);     // other pickup area
+  const veh = { vehicle_type: 'small_truck' };
+  const plain = L.priceFor('moving', { electronics: true }, 12, { route_price: 14000, extras: { electronics: 2000 } }, veh);
+  assert.equal(plain.amount, 16000);
+  assert.ok(plain.breakdown.some(function (b) { return b.label === 'Route price' && b.amount === 14000; }));
+  const noElectronics = L.priceFor('moving', {}, 12, { route_price: 14000, extras: { electronics: 2000 } }, veh);
+  assert.equal(noElectronics.amount, 14000);                                            // extra only when the customer ticked it
+  const byKm = L.priceFor('moving', {}, 12, { base_price: 10000, unit_price: 300 }, veh);
+  assert.ok(byKm.amount > 0 && !byKm.breakdown.some(function (b) { return b.label === 'Route price'; }));
+});

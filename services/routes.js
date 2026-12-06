@@ -40,7 +40,7 @@ function cleanDetails(category, d) {
       items: str(d.items, 2000), furniture: str(d.furniture, 2000), luggage: str(d.luggage, 300),
       volume: pickEnum(d.volume, ['few', 'some', 'many', 'full']), heavy_items: bool(d.heavy_items),
       estimated_volume_m3: num(d.estimated_volume_m3, 0, 200), packing_help: bool(d.packing_help), loading_help: bool(d.loading_help),
-      workers_needed: int(d.workers_needed, 0, 12), floor_pickup: str(d.floor_pickup, 40), floor_dest: str(d.floor_dest, 40), size_sqm: num(d.size_sqm, 0, 5000),
+      workers_needed: int(d.workers_needed, 0, 12), electronics: bool(d.electronics), stairs: bool(d.stairs), floor_pickup: str(d.floor_pickup, 40), floor_dest: str(d.floor_dest, 40), size_sqm: num(d.size_sqm, 0, 5000),
     });
   } else {
     Object.assign(out, { bathrooms: int(d.bathrooms, 0, 30), size_sqm: num(d.size_sqm, 0, 100000), rooms: int(d.rooms, 0, 100) });
@@ -302,6 +302,58 @@ module.exports = function mountRoutes(app, db, core, extra) {
       note: 'This is an estimate. The confirmed price is shown once a provider accepts or quotes.' });
   }));
 
+  // What the provider-matching and pricing need from the request, without creating a booking.
+  async function draftBooking(body, s) {
+    const category = pickEnum(body.category, ['moving', 'cleaning', 'fumigation']);
+    if (!category) fail(400, 'Choose a service');
+    const sub = str(body.subcategory_code, 60);
+    if (!sub) fail(400, 'Choose the type of service');
+    const details = cleanDetails(category, body.details);
+    const route = await resolveRoute(category, body);
+    if (category === 'moving' && route.distance_km === null) fail(400, 'Add the pickup and destination location, or enter the distance in km');
+    if (route.lat === null && !str(body.city, 80)) fail(400, 'Add the service location');
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(body.scheduled_date || '') ? body.scheduled_date : new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    return { id: null, category_id: category, subcategory_code: sub, city: str(body.city, 80), state: str(body.state, 80), address: str(body.address, 300), lat: route.lat, lng: route.lng,
+      dest_address: category === 'moving' ? str(body.dest_address, 300) : null, dest_lat: route.dest_lat, dest_lng: route.dest_lng, distance_km: route.distance_km,
+      pickup_area: str(body.pickup_area, 120), dest_area: category === 'moving' ? str(body.dest_area, 120) : null,
+      scheduled_date: date, scheduled_time: /^\d{1,2}:\d{2}$/.test(body.scheduled_time || '') ? body.scheduled_time : null, details: details };
+  }
+  function publicOption(o, fee) {
+    return { provider_id: o.provider_id, vehicle_id: o.vehicle_id, vehicle_type: o.vehicle_type, name: o.name, rating_avg: o.rating_avg, rating_count: o.rating_count, jobs_completed: o.jobs_completed,
+      team_size: o.team_size, distance_km: o.distance_km, price: o.price, service_fee: fee, total: o.price + fee, breakdown: o.breakdown, route_price: o.route_price, best: !!o.best };
+  }
+  // Compare providers: each one's own price for this exact job. The cheapest is marked best; the customer chooses.
+  app.post(base + '/options', writeLimit, wrap(async function (req, res) {
+    await userFrom(req);
+    const s = await core.settings();
+    const draft = await draftBooking(req.body, s);
+    const opts = await core.priceOptions(draft);
+    res.json({ service_fee: s.booking_fee, count: opts.length, options: opts.map(function (o) { return publicOption(o, s.booking_fee); }) });
+  }));
+  // Same, for an existing booking whose chosen provider could not do it.
+  app.get(base + '/bookings/:id/options', wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const b = await ownBooking(user, req.params.id);
+    if (b.status !== 'MATCHING' || b.pricing_mode !== 'instant') fail(400, 'This booking is not waiting for a provider choice');
+    const s = await core.settings();
+    const { data: prior } = await db.from('svc_booking_offers').select('provider_id').eq('booking_id', b.id);
+    const opts = await core.priceOptions(b, new Set((prior || []).map(function (o) { return o.provider_id; })));
+    res.json({ service_fee: s.booking_fee, count: opts.length, options: opts.map(function (o) { return publicOption(o, s.booking_fee); }) });
+  }));
+  app.post(base + '/bookings/:id/choose', writeLimit, wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const b = await ownBooking(user, req.params.id);
+    if (b.status !== 'MATCHING' || b.pricing_mode !== 'instant') fail(400, 'This booking is not waiting for a provider choice');
+    const { count } = await db.from('svc_booking_offers').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).eq('status', 'offered').gt('expires_at', new Date().toISOString());
+    if (count) fail(409, 'Your chosen provider is still deciding. Please wait for their reply.');
+    const { data: prior } = await db.from('svc_booking_offers').select('provider_id').eq('booking_id', b.id);
+    const opts = await core.priceOptions(b, new Set((prior || []).map(function (o) { return o.provider_id; })));
+    const pick = opts.find(function (o) { return o.provider_id === req.body.provider_id && (o.vehicle_id || null) === (req.body.vehicle_id || null); });
+    if (!pick) fail(409, 'That provider is no longer available. Please choose again.');
+    await core.dispatchTo(b.id, pick);
+    res.json({ success: true });
+  }));
+
   async function newRef() {
     for (let i = 0; i < 6; i++) {
       const ref = 'GHS-' + Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -340,6 +392,13 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const route = await resolveRoute(category, req.body);
     if (category === 'moving' && route.distance_km === null) fail(400, 'Add the pickup and destination location, or enter the distance in km');
     const mode = req.body.pricing_mode === 'quote' ? 'quote' : 'instant';
+    let chosen = null;
+    if (mode === 'instant' && req.body.provider_id) {
+      const draft = Object.assign(await draftBooking(Object.assign({}, req.body, { city: city, address: address, scheduled_date: date }), s), { scheduled_date: date });
+      const opts = await core.priceOptions(draft);
+      chosen = opts.find(function (o) { return o.provider_id === req.body.provider_id && (o.vehicle_id || null) === (req.body.vehicle_id || null); }) || null;
+      if (!chosen) fail(409, 'That provider is no longer available. Please compare providers again and choose one.');
+    }
     const vts = await core.vehicleTypes();
     const rank = category === 'moving' ? L.minVehicleRank(details, vts) : null;
     const est = L.estimateRange(category, details, route.distance_km || 0, rank ? (vts.find(function (v) { return v.rank === rank; }) || {}).code : null, s.price_rules);
@@ -347,14 +406,14 @@ module.exports = function mountRoutes(app, db, core, extra) {
       ref: await newRef(), customer_id: user.id, category_id: category, subcategory_code: sub, status: 'REQUESTED', pricing_mode: mode,
       state: str(req.body.state, 80), city: city, address: address, lat: route.lat, lng: route.lng,
       dest_address: category === 'moving' ? str(req.body.dest_address, 300) : null, dest_lat: route.dest_lat, dest_lng: route.dest_lng, distance_km: route.distance_km,
-      contact_name: contactName, contact_phone: contactPhone, scheduled_date: date, scheduled_time: time, details: details, photo_paths: photos, estimate_low: est.low, estimate_high: est.high,
+      contact_name: contactName, contact_phone: contactPhone, pickup_area: str(req.body.pickup_area, 120), dest_area: category === 'moving' ? str(req.body.dest_area, 120) : null, scheduled_date: date, scheduled_time: time, details: details, photo_paths: photos, estimate_low: est.low, estimate_high: est.high,
     };
     const ins = await db.from('svc_bookings').insert([row]).select().single();
     if (ins.error) { console.error('svc booking insert failed:', ins.error.message); fail(500, 'Could not create the booking'); }
     await core.history(ins.data.id, null, 'REQUESTED', 'customer', user.id, 'Booking submitted');
     await notifyCustomer(ins.data, 'booking_submitted', 'Booking submitted: ' + ins.data.ref, 'We are finding available providers near you for booking ' + ins.data.ref + '.');
     let r = { matched: 0 };
-    try { r = await core.dispatch(ins.data.id); } catch (e) { console.error('svc dispatch failed:', e.message); }
+    try { r = chosen ? await core.dispatchTo(ins.data.id, chosen) : await core.dispatch(ins.data.id); } catch (e) { console.error('svc dispatch failed:', e.message); }
     const { data: fresh } = await db.from('svc_bookings').select('*').eq('id', ins.data.id).single();
     res.status(201).json({ booking: await customerView(fresh), matched: r.matched });
   }));
@@ -390,7 +449,8 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (b.status === 'PAYMENT_PENDING') await core.transition(b.id, 'PROVIDER_ACCEPTED', 'MATCHING', 'customer', user.id, {}, 'Customer declined provider');
     await db.from('svc_bookings').update({ provider_id: null, vehicle_id: null, agreed_amount: null, offer_expires_at: null }).eq('id', b.id);
     if (prevProvider) await db.from('svc_booking_offers').update({ status: 'rejected' }).eq('booking_id', b.id).eq('provider_id', prevProvider);
-    await core.dispatch(b.id);
+    if (b.preferred_provider_id) await core.chosenProviderFailed(b, 'You chose to look at other providers.');   // the customer picks again, nothing is auto-assigned
+    else await core.dispatch(b.id);
     res.json({ success: true });
   }));
   app.post(base + '/bookings/:id/retry', writeLimit, wrap(async function (req, res) {
@@ -543,10 +603,48 @@ module.exports = function mountRoutes(app, db, core, extra) {
     res.json({ success: true });
   }));
 
+  // ───────── rate advice for providers ─────────
+  // What other verified providers charge, so a provider can price sensibly. Only shown when there are enough providers
+  // that nobody can be identified, and only min / typical / max are returned.
+  function stats(arr) {
+    const v = arr.filter(function (x) { return x > 0; }).sort(function (a, b) { return a - b; });
+    if (v.length < 3) return null;
+    const mid = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
+    return { min: v[0], typical: Math.round(mid), max: v[v.length - 1], count: v.length };
+  }
+  app.get(base + '/rate-advice', wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const category = pickEnum(req.query.category, ['moving', 'cleaning', 'fumigation']);
+    const sub = str(req.query.subcategory_code, 60);
+    if (!category) fail(400, 'Choose a service');
+    const city = String(req.query.city || '').trim().toLowerCase();
+    const { data } = await db.from('svc_providers').select('id, user_id, base_city, svc_provider_services(subcategory_code, base_price, unit_price, quote_only, active), svc_provider_areas(city), svc_provider_routes(from_area, to_area, vehicle_type, price, active)')
+      .eq('category_id', category).eq('status', 'verified').limit(1000);
+    const list = (data || []).filter(function (p) {
+      if (p.user_id === user.id) return false;
+      if (!city) return true;
+      return String(p.base_city || '').toLowerCase() === city || (p.svc_provider_areas || []).some(function (a) { return String(a.city || '').toLowerCase() === city; });
+    });
+    const rows = [];
+    list.forEach(function (p) { (p.svc_provider_services || []).forEach(function (x) { if (x.subcategory_code === sub && x.active !== false && !x.quote_only) rows.push(x); }); });
+    const out = { providers_compared: rows.length, base: stats(rows.map(function (x) { return Number(x.base_price); })), unit: stats(rows.map(function (x) { return Number(x.unit_price); })), route: null };
+    const from = String(req.query.from || '').trim().toLowerCase(), to = String(req.query.to || '').trim().toLowerCase(), vt = str(req.query.vehicle_type, 40);
+    if (category === 'moving' && from && to) {
+      const prices = [];
+      list.forEach(function (p) { (p.svc_provider_routes || []).forEach(function (r) {
+        if (r.active === false) return;
+        if (String(r.from_area || '').toLowerCase() === from && String(r.to_area || '').toLowerCase() === to && (!vt || !r.vehicle_type || r.vehicle_type === vt)) prices.push(Number(r.price));
+      }); });
+      out.route = stats(prices);
+    }
+    res.json(out);
+  }));
+
   // ───────── providers ─────────
   function cleanChildren(category, body, s) {
     const services = (Array.isArray(body.services) ? body.services : []).slice(0, 30).map(function (x) {
-      return { subcategory_code: str(x.subcategory_code, 60), base_price: num(x.base_price, 0, 50000000) || 0, unit_price: num(x.unit_price, 0, 50000000) || 0, quote_only: bool(x.quote_only), active: x.active !== false };
+      return { subcategory_code: str(x.subcategory_code, 60), base_price: num(x.base_price, 0, 50000000) || 0, unit_price: num(x.unit_price, 0, 50000000) || 0, quote_only: bool(x.quote_only), active: x.active !== false,
+        extras: { electronics: num(x.extras && x.extras.electronics, 0, 5000000) || 0, stairs: num(x.extras && x.extras.stairs, 0, 5000000) || 0, heavy: num(x.extras && x.extras.heavy, 0, 5000000) || 0 } };
     }).filter(function (x) { return x.subcategory_code; });
     const rules = s.price_rules[category === 'moving' ? 'moving' : category] || {};
     const lo = category === 'moving' ? rules.min_per_km : rules.min_per_room, hi = category === 'moving' ? rules.max_per_km : rules.max_per_room;
@@ -566,10 +664,13 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const availability = (Array.isArray(body.availability) ? body.availability : []).slice(0, 14).map(function (w) {
       return { weekday: int(w.weekday, 0, 6), start_time: /^\d{2}:\d{2}$/.test(w.start_time || '') ? w.start_time : '08:00', end_time: /^\d{2}:\d{2}$/.test(w.end_time || '') ? w.end_time : '18:00' };
     }).filter(function (w) { return w.weekday !== null; });
-    return { services: services, vehicles: vehicles, areas: areas, availability: availability };
+    const routes = category !== 'moving' ? [] : (Array.isArray(body.routes) ? body.routes : []).slice(0, 60).map(function (r) {
+      return { from_area: str(r.from_area, 80), to_area: str(r.to_area, 80), vehicle_type: str(r.vehicle_type, 40) || null, price: num(r.price, 1, 50000000), active: r.active !== false };
+    }).filter(function (r) { return r.from_area && r.to_area && r.price; });
+    return { services: services, vehicles: vehicles, areas: areas, availability: availability, routes: routes };
   }
   async function replaceChildren(pid, ch, which) {
-    const tables = { services: 'svc_provider_services', vehicles: 'svc_provider_vehicles', areas: 'svc_provider_areas', availability: 'svc_provider_availability' };
+    const tables = { services: 'svc_provider_services', vehicles: 'svc_provider_vehicles', areas: 'svc_provider_areas', availability: 'svc_provider_availability', routes: 'svc_provider_routes' };
     for (const k of which) {
       if (!ch[k]) continue;
       const d = await db.from(tables[k]).delete().eq('provider_id', pid);
@@ -611,7 +712,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (ins.error) { if (ins.error.code === '23505') fail(409, 'You are already registered as a ' + category + ' provider'); console.error('svc provider insert:', ins.error.message); fail(500, 'Could not register'); }
     const pid = ins.data.id;
     try {
-      await replaceChildren(pid, ch, ['services', 'vehicles', 'areas', 'availability']);
+      await replaceChildren(pid, ch, ['services', 'vehicles', 'areas', 'availability', 'routes']);
       if (docs.length) await db.from('svc_provider_documents').insert(docs.map(function (d) { return { provider_id: pid, doc_type: d.doc_type, file_path: d.file_path }; }));
     } catch (e) { await db.from('svc_providers').delete().eq('id', pid); console.error('svc provider children:', e.message); fail(500, 'Could not save your details. Please try again.'); }
     await notifyAdmin(null, 'provider_registered', 'New ' + category + ' provider: ' + (f.business_name || f.full_name), (f.business_name || f.full_name) + ' registered as a ' + category + ' provider' + (complete ? ' and uploaded all required documents.' : ' (documents still missing).'));
@@ -620,7 +721,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
   app.get(base + '/providers/me', wrap(async function (req, res) {
     const user = await userFrom(req);
     const s = await core.settings();
-    const { data } = await db.from('svc_providers').select('*, svc_provider_services(*), svc_provider_vehicles(*), svc_provider_areas(*), svc_provider_availability(*), svc_provider_documents(id, doc_type, status, note, uploaded_at)').eq('user_id', user.id);
+    const { data } = await db.from('svc_providers').select('*, svc_provider_services(*), svc_provider_vehicles(*), svc_provider_areas(*), svc_provider_availability(*), svc_provider_routes(*), svc_provider_documents(id, doc_type, status, note, uploaded_at)').eq('user_id', user.id);
     res.json({ commission_pct: s.commission_pct, required_documents: REQUIRED_DOCS, providers: data || [] });
   }));
   app.put(base + '/providers/:pid', writeLimit, wrap(async function (req, res) {
@@ -635,7 +736,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (patch.account_number && !/^\d{10}$/.test(patch.account_number)) fail(400, 'Account number must be 10 digits');
     patch.updated_at = new Date().toISOString();
     const ch = cleanChildren(prov.category_id, req.body, s);
-    const which = ['services', 'vehicles', 'areas', 'availability'].filter(function (k) { return req.body[k] !== undefined; });
+    const which = ['services', 'vehicles', 'areas', 'availability', 'routes'].filter(function (k) { return req.body[k] !== undefined; });
     if (which.indexOf('services') !== -1 && !ch.services.length) fail(400, 'Keep at least one service');
     if (which.indexOf('areas') !== -1 && !ch.areas.length) fail(400, 'Keep at least one area');
     if (which.indexOf('vehicles') !== -1 && prov.category_id === 'moving' && !ch.vehicles.length) fail(400, 'Keep at least one vehicle');
@@ -737,7 +838,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const u = await db.from('svc_booking_offers').update({ status: 'rejected', responded_at: new Date().toISOString() }).eq('booking_id', b.id).eq('provider_id', prov.id).in('status', ['offered', 'quoted']).select('id');
     if (!u.data || !u.data.length) fail(404, 'Request not found');
     const { count } = await db.from('svc_booking_offers').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).eq('status', 'offered');
-    if (!count && b.status === 'MATCHING' && !b.provider_id) { const { count: q } = await db.from('svc_booking_quotes').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).eq('status', 'submitted'); if (!q) await core.dispatch(b.id); }
+    if (!count && b.status === 'MATCHING' && !b.provider_id) { const { count: q } = await db.from('svc_booking_quotes').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).eq('status', 'submitted'); if (!q) { if (b.preferred_provider_id) await core.chosenProviderFailed(b, 'The provider you chose is not available for this job.'); else await core.dispatch(b.id); } }
     res.json({ success: true });
   }));
   app.post(base + '/jobs/:id/quote', writeLimit, wrap(async function (req, res) {

@@ -181,3 +181,26 @@ test('the pilot-city rule accepts Abuja suburbs and FCT but not other cities', a
     assert.notEqual(r.body.error && /currently available/i.test(r.body.error), true);
   } finally { s.close(); }
 });
+
+test('options: each provider gets its own price, cheapest is marked best, and the customer is not auto-assigned', async () => {
+  const mk = function (id, name, base, unit, rating) {
+    return { id: id, user_id: 'u-' + id, category_id: 'cleaning', status: 'verified', is_online: true, business_name: name, rating_avg: rating, rating_count: 5, jobs_completed: 10, team_size: 2, max_jobs_per_day: 5,
+      svc_provider_services: [{ subcategory_code: 'clean_deep', base_price: base, unit_price: unit, quote_only: false, active: true, extras: {} }],
+      svc_provider_vehicles: [], svc_provider_areas: [{ city: 'Abuja', state: 'FCT', radius_km: 30, lat: 9.07, lng: 7.4 }], svc_provider_availability: [], svc_provider_documents: [], svc_provider_routes: [] };
+  };
+  const s = await boot({ users: { ctoken: { id: 'u-cust', email: 'c@x.com' } }, tables: { svc_providers: [mk('p1', 'Pricey Clean', 20000, 6000, 4.9), mk('p2', 'Budget Clean', 8000, 2500, 4.2)] } });
+  try {
+    const r = await call(s.base, 'POST', '/api/services/options', 'ctoken', { category: 'cleaning', subcategory_code: 'clean_deep', city: 'Abuja', lat: 9.08, lng: 7.41, scheduled_date: '2030-01-10', details: { bedrooms: 3, bathrooms: 2 } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.count, 2);
+    assert.equal(r.body.options[0].name, 'Budget Clean');
+    assert.equal(r.body.options[0].best, true);
+    assert.equal(r.body.options[1].best, false);
+    assert.ok(r.body.options[0].price < r.body.options[1].price);
+    assert.equal(r.body.options[0].total, r.body.options[0].price + r.body.service_fee);
+    assert.equal(JSON.stringify(r.body).includes('"lat"'), false);                        // no coordinates or user ids leak
+    assert.equal(JSON.stringify(r.body).includes('u-p1'), false);
+    const anon = await call(s.base, 'POST', '/api/services/options', null, {});
+    assert.equal(anon.status, 401);
+  } finally { s.close(); }
+});

@@ -227,8 +227,19 @@ function priceFor(category, details, distanceKm, rate, vehicle, customRules) {
     const mult = (R.vehicle_multiplier || {})[vehicle && vehicle.vehicle_type] || 1;
     const base = (rate.base_price || R.base);
     const km = distanceKm || 0;
-    amount = base * mult + perKm * km;
-    parts.push(['Base (' + (vehicle ? vehicle.vehicle_type : 'vehicle') + ')', base * mult], ['Distance ' + km + ' km', perKm * km]);
+    if (rate.route_price) {                                   // the provider's own price for this exact route
+      amount = Number(rate.route_price);
+      parts.push(['Route price', amount]);
+    } else {
+      amount = base * mult + perKm * km;
+      parts.push(['Base (' + (vehicle ? vehicle.vehicle_type : 'vehicle') + ')', base * mult], ['Distance ' + km + ' km', perKm * km]);
+    }
+    const ex = rate.extras || {};
+    [['electronics', 'Fridge / electronics handling'], ['stairs', 'Stairs / no lift'], ['heavy', 'Heavy items']].forEach(function (x) {
+      const on = x[0] === 'heavy' ? d.heavy_items : d[x[0]];
+      const fee = Number(ex[x[0]]) || 0;
+      if (on && fee) { amount += fee; parts.push([x[1], fee]); }
+    });
     if (d.loading_help) { const f = (vehicle && vehicle.load_unload_fee) || R.load_unload; amount += f; parts.push(['Loading & unloading', f]); }
     const extra = Math.max(0, (parseInt(d.workers_needed, 10) || 0) - 2);
     if (extra) { const f = ((vehicle && vehicle.extra_worker_fee) || R.extra_worker) * extra; amount += f; parts.push(['Extra workers x' + extra, f]); }
@@ -257,9 +268,26 @@ function estimateRange(category, details, distanceKm, minRankVehicle, customRule
   const spread = (R.estimate_spread_pct || 20) / 100;
   return { low: roundUp(mid * (1 - spread), 500), high: roundUp(mid * (1 + spread), 500), is_estimate: true };
 }
+// Finds the provider's own price for a route. A route is { from_area, to_area, vehicle_type, price, active }.
+// fromText / toText are the customer's pickup and destination text (area name + address). An area matches when its
+// name appears in that text. Vehicle-specific routes beat any-vehicle routes; a route with both areas beats one with a blank side.
+function routePriceFor(routes, vehicleType, fromText, toText) {
+  const f = norm(fromText), t = norm(toText);
+  let best = null, bestScore = -1;
+  (routes || []).forEach(function (r) {
+    if (r.active === false || !(Number(r.price) > 0)) return;
+    if (r.vehicle_type && r.vehicle_type !== vehicleType) return;
+    const fa = norm(r.from_area), ta = norm(r.to_area);
+    if (fa && !f.includes(fa)) return;
+    if (ta && !t.includes(ta)) return;
+    const sc = (r.vehicle_type ? 4 : 0) + (fa ? 2 : 0) + (ta ? 2 : 0) + Math.min(1, (fa.length + ta.length) / 40);
+    if (sc > bestScore) { bestScore = sc; best = Number(r.price); }
+  });
+  return best;
+}
 function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, Number(n))); }
 
 function genCode(n) { let s = ''; for (let i = 0; i < (n || 4); i++) s += Math.floor(Math.random() * 10); return s; }
 
 module.exports = { STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, cancellationSettlement, bearingDeg, areaDistance, scheduledStart, haversineKm, roadDistanceKm,
-  minVehicleRank, vehicleFits, eligibility, matchProviders, inWindow, priceFor, estimateRange, rules, DEFAULT_RULES, genCode, roundUp };
+  minVehicleRank, vehicleFits, routePriceFor, eligibility, matchProviders, inWindow, priceFor, estimateRange, rules, DEFAULT_RULES, genCode, roundUp };

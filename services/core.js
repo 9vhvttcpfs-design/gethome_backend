@@ -82,7 +82,7 @@ module.exports = function createCore(db, hooks) {
   // ── provider candidates + dispatch ──
   async function loadCandidates(booking) {
     const { data, error } = await db.from('svc_providers')
-      .select('*, svc_provider_services(*), svc_provider_vehicles(*), svc_provider_areas(*), svc_provider_availability(*), svc_provider_documents(doc_type,status)')
+      .select('*, svc_provider_services(*), svc_provider_vehicles(*), svc_provider_areas(*), svc_provider_availability(*), svc_provider_documents(doc_type,status), svc_provider_routes(*)')
       .eq('category_id', booking.category_id).eq('status', 'verified').eq('is_online', true);
     if (error) throw new Error(error.message);
     const list = data || [];
@@ -90,12 +90,12 @@ module.exports = function createCore(db, hooks) {
     const busy = {};
     if (ids.length) {
       const { data: jobs } = await db.from('svc_bookings').select('provider_id').in('provider_id', ids)
-        .eq('scheduled_date', booking.scheduled_date).in('status', ACTIVE_JOB).neq('id', booking.id);
+        .eq('scheduled_date', booking.scheduled_date).in('status', ACTIVE_JOB).neq('id', booking.id || '00000000-0000-0000-0000-000000000000');
       (jobs || []).forEach(function (j) { busy[j.provider_id] = (busy[j.provider_id] || 0) + 1; });
     }
     return list.map(function (p) {
       return Object.assign({}, p, {
-        services: p.svc_provider_services, vehicles: p.svc_provider_vehicles, areas: p.svc_provider_areas, availability: p.svc_provider_availability,
+        services: p.svc_provider_services, vehicles: p.svc_provider_vehicles, areas: p.svc_provider_areas, availability: p.svc_provider_availability, routes: p.svc_provider_routes || [],
         jobs_on_date: busy[p.id] || 0,
         has_approved_permit: (p.svc_provider_documents || []).some(function (d) { return d.doc_type === 'permit' && d.status === 'approved'; }),
       });
@@ -108,7 +108,75 @@ module.exports = function createCore(db, hooks) {
   // Price a provider would charge for this booking (used for instant bookings and offer previews).
   function providerPrice(booking, provider, vehicle, rules) {
     const svc = (provider.services || provider.svc_provider_services || []).find(function (x) { return x.subcategory_code === booking.subcategory_code; }) || {};
-    return L.priceFor(booking.category_id, booking.details || {}, Number(booking.distance_km) || 0, { base_price: Number(svc.base_price) || 0, unit_price: Number(svc.unit_price) || 0 }, vehicle, rules);
+    let routePrice = null;
+    if (booking.category_id === 'moving') {
+      routePrice = L.routePriceFor(provider.routes || provider.svc_provider_routes, vehicle && vehicle.vehicle_type,
+        [booking.pickup_area, booking.address, booking.city].join(' '), [booking.dest_area, booking.dest_address].join(' '));
+    }
+    return L.priceFor(booking.category_id, booking.details || {}, Number(booking.distance_km) || 0,
+      { base_price: Number(svc.base_price) || 0, unit_price: Number(svc.unit_price) || 0, route_price: routePrice, extras: svc.extras || {} }, vehicle, rules);
+  }
+
+  // Every provider (and, for moving, every vehicle of theirs that fits) that can do this job, each with its OWN price,
+  // cheapest first. Used so the customer can compare and pick. Nothing is assigned here.
+  // `exclude` is a set of provider ids that must not be offered again (already declined or timed out for this booking).
+  async function priceOptions(booking, exclude) {
+    const s = await settings();
+    const vts = await vehicleTypes();
+    const maxR = s.radius_steps[s.radius_steps.length - 1] || 20;
+    const out = [];
+    const cands = await loadCandidates(booking);
+    cands.forEach(function (p) {
+      if (exclude && exclude.has(p.id)) return;
+      const svc = (p.services || []).find(function (x) { return x.subcategory_code === booking.subcategory_code; });
+      if (!svc || svc.quote_only) return;                                          // quotation-only services are not instantly priced
+      const e = L.eligibility(p, booking, { vehicleTypes: vts });
+      if (!e.ok) return;
+      const loc = L.areaDistance(p, booking);
+      if (loc.distance === null && !loc.cityOnly) return;
+      if (loc.distance !== null && loc.distance > maxR) return;
+      let vehicles = [null];
+      if (booking.category_id === 'moving') {
+        const minRank = L.minVehicleRank(booking.details || {}, vts);
+        const need = parseInt((booking.details || {}).workers_needed, 10) || 0;
+        vehicles = (p.vehicles || []).filter(function (v) { return L.vehicleFits(v, vts, minRank) && (v.workers_available || 0) >= need; }).slice(0, 4);
+      }
+      vehicles.forEach(function (v) {
+        let pr;
+        try { pr = providerPrice(booking, p, v, s.price_rules); } catch (err) { return; }
+        out.push({ provider_id: p.id, vehicle_id: v ? v.id : null, vehicle_type: v ? v.vehicle_type : null, name: p.business_name || p.full_name,
+          rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed, team_size: p.team_size,
+          distance_km: loc.distance === null ? null : Math.round(loc.distance * 10) / 10, price: pr.amount, breakdown: pr.breakdown,
+          route_price: pr.breakdown.some(function (b) { return b.label === 'Route price'; }), _p: p, _v: v });
+      });
+    });
+    out.sort(function (a, b) { return a.price - b.price || (b.rating_avg || 0) - (a.rating_avg || 0); });
+    if (out.length) out[0].best = true;
+    return out;
+  }
+  // Sends the job to ONE provider the customer picked, at that provider's own price.
+  async function dispatchTo(bookingId, opt) {
+    const { data: b } = await db.from('svc_bookings').select('*').eq('id', bookingId).maybeSingle();
+    if (!b || (b.status !== 'REQUESTED' && b.status !== 'MATCHING')) return { matched: 0 };
+    const s = await settings();
+    const expires = new Date(Date.now() + s.accept_window_minutes * 60000).toISOString();
+    const round = (b.search_round || 0) + 1;
+    const ins = await db.from('svc_booking_offers').upsert([{ booking_id: b.id, provider_id: opt.provider_id, status: 'offered', distance_km: opt.distance_km, proposed_amount: opt.price,
+      vehicle_id: opt.vehicle_id, round: round, expires_at: expires }], { onConflict: 'booking_id,provider_id', ignoreDuplicates: true });
+    if (ins.error) throw new Error(ins.error.message);
+    const firstSearch = b.status === 'REQUESTED';
+    if (firstSearch) await transition(b.id, 'REQUESTED', 'MATCHING', 'system', null, {}, 'Customer chose ' + opt.name);
+    await db.from('svc_bookings').update({ preferred_provider_id: opt.provider_id, search_round: round, offer_expires_at: expires, updated_at: new Date().toISOString() }).eq('id', b.id);
+    await notify(opt._p.user_id, 'provider', b.id, 'new_request', 'A customer chose you: ' + b.category_id + ' job',
+      'A customer chose you for a ' + b.category_id + ' job in ' + b.city + ' on ' + String(b.scheduled_date).slice(0, 10) + '. Price ' + 'NGN ' + Math.round(opt.price).toLocaleString() +
+      ', you would earn about NGN ' + Math.round(opt.price * (1 - s.commission_pct / 100)).toLocaleString() + '. Open your provider dashboard to accept.', { ref: b.ref });
+    if (firstSearch) await notify(null, 'admin', b.id, 'new_booking', 'New booking ' + b.ref, b.category_id + ' booking in ' + b.city + ' for ' + String(b.scheduled_date).slice(0, 10) + '.', { ref: b.ref });
+    return { matched: 1 };
+  }
+  // The chosen provider did not take the job. Do NOT silently hand it to someone else: tell the customer to choose again.
+  async function chosenProviderFailed(b, why) {
+    await db.from('svc_bookings').update({ offer_expires_at: null, updated_at: new Date().toISOString() }).eq('id', b.id);
+    await notify(b.customer_id, 'customer', b.id, 'choose_again', 'Please choose another provider', why + ' Open booking ' + b.ref + ' to compare other providers and pick one.', { ref: b.ref });
   }
 
   // Find providers and send offers. Called on creation, after expiry, after a rejection and on retry.
@@ -354,7 +422,7 @@ module.exports = function createCore(db, hooks) {
     try {
       const s = await settings(true);
       const now = new Date().toISOString();
-      const { data: stale } = await db.from('svc_bookings').select('id, ref, customer_id, pricing_mode, search_round').eq('status', 'MATCHING').lt('offer_expires_at', now);
+      const { data: stale } = await db.from('svc_bookings').select('id, ref, customer_id, pricing_mode, search_round, preferred_provider_id').eq('status', 'MATCHING').lt('offer_expires_at', now);
       for (const b of stale || []) {
         await db.from('svc_booking_offers').update({ status: 'expired' }).eq('booking_id', b.id).eq('status', 'offered').lt('expires_at', now);
         const { count } = await db.from('svc_booking_quotes').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).eq('status', 'submitted');
@@ -363,6 +431,7 @@ module.exports = function createCore(db, hooks) {
           await cancelBooking(Object.assign({ status: 'MATCHING', provider_id: null }, b), 'system', null, 'No quotation was received in time', true);
           continue;
         }
+        if (b.preferred_provider_id) { await chosenProviderFailed(b, 'The provider you chose did not reply in time.'); continue; }
         await dispatch(b.id);                                // widen the search
       }
       const { data: due } = await db.from('svc_bookings').select('id').eq('status', 'COMPLETED').lt('auto_confirm_at', now);
@@ -382,6 +451,6 @@ module.exports = function createCore(db, hooks) {
     return data === true;
   }
 
-  return { L, BUCKET, ACTIVE_JOB, settings, bust, audit, history, transition, notify, emailOf, loadCandidates, vehicleTypes, providerPrice, dispatch,
+  return { L, BUCKET, ACTIVE_JOB, settings, bust, audit, history, transition, notify, emailOf, loadCandidates, vehicleTypes, providerPrice, priceOptions, dispatchTo, chosenProviderFailed, dispatch,
     flwCall, createPaymentLink, handlePayment, refundPayment, processRefund, startPayoutTransfer, handleTransfer, signPaths, cancelBooking, sweep, settleBooking };
 };
