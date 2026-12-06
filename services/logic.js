@@ -135,16 +135,23 @@ function inWindow(provider, booking) {
   return win.some(function (w) { return w.weekday === wd && (!t || (t >= w.start_time && t <= w.end_time)); });
 }
 // Distance to the provider's nearest coverage area, or null when location can't be compared by coordinates.
+// Compares state names the way people write them ("Lagos State", "lagos", "FCT", "Abuja", "Greater Accra Region").
+function stateKey(x) {
+  const t = String(x || '').toLowerCase().split(/\s+/).filter(function (w) { return w && w !== 'state' && w !== 'region'; }).join(' ');
+  return /^(fct|abuja|federal capital territory|federal capital)$/.test(t) ? 'fct' : t;
+}
+// Distance to the nearest coverage area that reaches the job location. A provider who works in the same state, or who has
+// said they travel to that state (an area with only a state), is also a match even when the job is outside their radius.
 function areaDistance(provider, booking) {
-  let best = null, cityHit = false;
+  let best = null, cityHit = false, stateHit = false;
+  const bs = stateKey(booking.state);
   (provider.areas || []).forEach(function (a) {
     const d = haversineKm(booking.lat, booking.lng, a.lat, a.lng);
-    if (d !== null) {
-      const within = d <= (Number(a.radius_km) || 0);
-      if (within && (best === null || d < best)) best = d;
-    } else if (booking.city && a.city && norm(a.city) === norm(booking.city)) cityHit = true;
+    if (d !== null && d <= (Number(a.radius_km) || 0) && (best === null || d < best)) best = d;
+    if (booking.city && a.city && norm(a.city) === norm(booking.city)) cityHit = true;
+    if (bs && stateKey(a.state) === bs) stateHit = true;
   });
-  return { distance: best, cityOnly: best === null && cityHit };
+  return { distance: best, cityOnly: best === null && (cityHit || stateHit) };
 }
 function eligibility(provider, booking, ctx) {
   if (provider.category_id !== booking.category_id) return { ok: false, why: 'category' };
@@ -266,6 +273,13 @@ function priceFor(category, details, distanceKm, rate, vehicle, customRules) {
     if (category === 'fumigation') {
       const m = (R.severity_multiplier || {})[d.severity] || 1;
       if (m !== 1) { const add = amount * (m - 1); amount += add; parts.push(['Severity (' + d.severity + ')', add]); }
+    }
+    if (category === 'cleaning') {                              // the provider's own price for each extra the customer ticked
+      const ex = rate.extras || {};
+      (Array.isArray(d.cleaning_options) ? d.cleaning_options : []).forEach(function (k) {
+        const fee = Number(ex[k]) || 0;
+        if (fee) { amount += fee; parts.push([String(k).replace(/_/g, ' ').replace(/^./, function (c) { return c.toUpperCase(); }), fee]); }
+      });
     }
     if (category === 'cleaning' && d.frequency && d.frequency !== 'once') {
       const off = amount * (R.frequency_discount_pct || 0) / 100; amount -= off; parts.push(['Recurring discount', -off]);

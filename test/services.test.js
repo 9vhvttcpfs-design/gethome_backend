@@ -86,7 +86,7 @@ test('search expands 5 -> 10 -> 20 km until someone qualifies', () => {
   assert.equal(L.matchProviders(booking(), [far], [5, 10, 20], ctx).providers.length, 0);
 });
 test('a provider whose own coverage does not reach the customer is not matched, however close the search radius', () => {
-  const p = provider({ areas: [{ city: 'Abuja', lat: 9.0765 + 0.05, lng: 7.3986, radius_km: 2 }] });
+  const p = provider({ areas: [{ city: 'Kano', state: 'Kano', lat: 9.0765 + 0.05, lng: 7.3986, radius_km: 2 }] });
   assert.equal(L.matchProviders(booking(), [p], [5, 10, 20], ctx).providers.length, 0);
 });
 test('fully booked and outside-hours providers are skipped', () => {
@@ -230,4 +230,14 @@ test('Ghana prices use the separate cedi rules', () => {
   assert.ok(ghs.amount < 1000 && ngn.amount > 10000);
   const est = L.estimateRange('moving', {}, 20, 'small_truck', { __currency: 'GHS' });
   assert.ok(est.high < 5000);
+});
+
+test('same-state providers match even outside their radius, and a travel state (state only) matches the whole state', () => {
+  const b = Object.assign(booking(), { state: 'FCT', city: 'Gwagwalada' });
+  const sameState = provider({ areas: [{ city: 'Abuja', state: 'Federal Capital Territory', lat: 9.0765 + 0.3, lng: 7.3986, radius_km: 5 }] });
+  assert.equal(L.matchProviders(b, [sameState], [5, 10, 20], ctx).providers.length, 1);
+  const travels = provider({ areas: [{ city: 'Kano', state: 'Kano', lat: 12, lng: 8.5, radius_km: 10 }, { city: '', state: 'FCT', lat: null, lng: null, radius_km: 20 }] });
+  assert.equal(L.matchProviders(b, [travels], [5, 10, 20], ctx).providers.length, 1);
+  const elsewhere = provider({ areas: [{ city: 'Kano', state: 'Kano', lat: 12, lng: 8.5, radius_km: 10 }] });
+  assert.equal(L.matchProviders(b, [elsewhere], [5, 10, 20], ctx).providers.length, 0);
 });

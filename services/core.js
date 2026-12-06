@@ -146,7 +146,7 @@ module.exports = function createCore(db, hooks) {
       if (!e.ok) return;
       const loc = L.areaDistance(p, booking);
       if (loc.distance === null && !loc.cityOnly) return;
-      if (loc.distance !== null && loc.distance > maxR) return;
+      if (loc.distance !== null && loc.distance > maxR && !loc.cityOnly) return;
       let vehicles = [null];
       if (booking.category_id === 'moving') {
         const minRank = L.minVehicleRank(booking.details || {}, vts);

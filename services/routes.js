@@ -260,6 +260,24 @@ module.exports = function mountRoutes(app, db, core, extra) {
     return { label: x.display_name, lat: Math.round(parseFloat(x.lat) * 1e6) / 1e6, lng: Math.round(parseFloat(x.lon) * 1e6) / 1e6, city: city, state: state, area: a.suburb || a.neighbourhood || a.city_district || '' };
   }
   const geoLimit = limiter(60 * 1000, 40, 'Too many map searches. Please wait a moment.');
+  // A coverage area saved with only a state and city has no coordinates, so distance matching skips it. Find the centre of that city.
+  async function cityCentre(city, state) {
+    const ghana = L.currencyOfState(state) === 'GHS';
+    const q = [city, state === 'FCT' ? 'Abuja' : state, ghana ? 'Ghana' : 'Nigeria'].filter(Boolean).join(', ');
+    try {
+      const data = await geoFetch('/search?format=jsonv2&limit=1&countrycodes=' + (ghana ? 'gh' : 'ng') + '&q=' + encodeURIComponent(q));
+      const x = Array.isArray(data) ? data[0] : null;
+      if (x && isFinite(parseFloat(x.lat))) return { lat: Math.round(parseFloat(x.lat) * 1e6) / 1e6, lng: Math.round(parseFloat(x.lon) * 1e6) / 1e6 };
+    } catch (e) { /* leave it without coordinates; the city name still matches */ }
+    return null;
+  }
+  async function fillAreaCoords(areas) {
+    for (let i = 0; i < areas.length; i++) {
+      const a = areas[i];
+      if ((a.lat === null || a.lng === null) && a.city) { const c = await cityCentre(a.city, a.state); if (c) { a.lat = c.lat; a.lng = c.lng; } }
+    }
+    return areas;
+  }
   app.get(base + '/geocode', geoLimit, wrap(async function (req, res) {
     await userFrom(req);
     const q = str(req.query.q, 150);
@@ -287,8 +305,19 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const s = await core.settings();
     const radius = Math.min(s.radius_steps[s.radius_steps.length - 1], num(req.query.radius, 1, 200) || s.radius_steps[s.radius_steps.length - 1]);
     const { data } = await db.from('svc_providers')
-      .select('id, business_name, full_name, rating_avg, rating_count, jobs_completed, svc_provider_areas(lat, lng, radius_km, city)')
+      .select('id, business_name, full_name, rating_avg, rating_count, jobs_completed, svc_provider_areas(id, lat, lng, radius_km, city, state)')
       .eq('category_id', category).eq('status', 'verified').eq('is_online', true).limit(500);
+    // Repair areas that were saved without coordinates (a few per scan; results are cached and saved).
+    let repairs = 0;
+    for (const p of (data || [])) {
+      for (const a of (p.svc_provider_areas || [])) {
+        if ((a.lat === null || a.lng === null) && repairs < 3 && a.city) {
+          repairs++;
+          const c = await cityCentre(a.city, a.state);
+          if (c) { a.lat = c.lat; a.lng = c.lng; await db.from('svc_provider_areas').update({ lat: c.lat, lng: c.lng }).eq('id', a.id); }
+        }
+      }
+    }
     const found = [];
     (data || []).forEach(function (p) {
       let best = null;
@@ -677,7 +706,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
   function cleanChildren(category, body, s, cur) {
     const services = (Array.isArray(body.services) ? body.services : []).slice(0, 30).map(function (x) {
       return { subcategory_code: str(x.subcategory_code, 60), base_price: num(x.base_price, 0, 50000000) || 0, unit_price: num(x.unit_price, 0, 50000000) || 0, quote_only: bool(x.quote_only), active: x.active !== false,
-        extras: { electronics: num(x.extras && x.extras.electronics, 0, 5000000) || 0, stairs: num(x.extras && x.extras.stairs, 0, 5000000) || 0, heavy: num(x.extras && x.extras.heavy, 0, 5000000) || 0 } };
+        extras: category === 'cleaning'
+          ? CLEAN_OPTIONS.reduce(function (o, k) { const v = num(x.extras && x.extras[k], 0, 5000000) || 0; if (v) o[k] = v; return o; }, {})      // price of each optional extra (ironing, carpets...)
+          : { electronics: num(x.extras && x.extras.electronics, 0, 5000000) || 0, stairs: num(x.extras && x.extras.stairs, 0, 5000000) || 0, heavy: num(x.extras && x.extras.heavy, 0, 5000000) || 0 } };
     }).filter(function (x) { return x.subcategory_code; });
     const rules = (cur === 'GHS' ? s.price_rules_gh : s.price_rules)[category === 'moving' ? 'moving' : category] || (cur === 'GHS' ? L.DEFAULT_RULES_GHS : {})[category] || {};
     const lo = category === 'moving' ? rules.min_per_km : rules.min_per_room, hi = category === 'moving' ? rules.max_per_km : rules.max_per_room;
@@ -693,7 +724,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     }).filter(function (v) { return v.vehicle_type; });
     const areas = (Array.isArray(body.areas) ? body.areas : []).slice(0, 20).map(function (a) {
       return { state: str(a.state, 80), city: str(a.city, 80), lat: num(a.lat, -90, 90), lng: num(a.lng, -180, 180), radius_km: num(a.radius_km, 1, 200) || 20 };
-    }).filter(function (a) { return a.city || (a.lat !== null && a.lng !== null); });
+    }).filter(function (a) { return a.city || a.state || (a.lat !== null && a.lng !== null); });   // a state with no city = travels to that whole state
     const availability = (Array.isArray(body.availability) ? body.availability : []).slice(0, 14).map(function (w) {
       return { weekday: int(w.weekday, 0, 6), start_time: /^\d{2}:\d{2}$/.test(w.start_time || '') ? w.start_time : '08:00', end_time: /^\d{2}:\d{2}$/.test(w.end_time || '') ? w.end_time : '18:00' };
     }).filter(function (w) { return w.weekday !== null; });
@@ -726,9 +757,19 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const f = PROFILE_FIELDS(req.body);
     if (!f.full_name || !f.phone) fail(400, 'Your name and phone number are required');
     if (!f.id_type || !f.id_number) fail(400, 'Identity type and number are required');
+    // A Nigerian NIN must have passed Prembly. Agents already verified at signup are in nin_verifications, so they pass without re-checking.
+    if (f.id_type === 'NIN') {
+      const nin = String(f.id_number).replace(/\D/g, '');
+      if (nin.length !== 11) fail(400, 'A NIN is exactly 11 digits');
+      const chk = await db.from('nin_verifications').select('nin').eq('nin', nin).maybeSingle();
+      const missing = chk.error && (chk.error.code === '42P01' || chk.error.code === 'PGRST205' || /nin_verifications/.test(chk.error.message || ''));
+      if (!missing && !(chk.data && chk.data.nin)) fail(400, 'Your NIN has not been verified. Tap "Verify NIN" next to it first.');
+      f.id_number = nin;
+    }
     const ch = cleanChildren(category, req.body, s, core.curOf({ state: f.base_state || (req.body.areas && req.body.areas[0] && req.body.areas[0].state) }));
     if (!ch.services.length) fail(400, 'Select at least one service you offer');
     if (!ch.areas.length) fail(400, 'Add at least one area you cover');
+    await fillAreaCoords(ch.areas);
     if (category === 'moving' && !ch.vehicles.length) fail(400, 'Add at least one vehicle');
     if (category === 'fumigation' && (!f.safety_procedures || !f.approved_products || !f.prep_instructions)) fail(400, 'Fumigation providers must give safety procedures, approved products and customer preparation instructions');
     const { count: valid } = await db.from('svc_subcategories').select('code', { count: 'exact', head: true }).eq('category_id', category).in('code', ch.services.map(function (x) { return x.subcategory_code; }));
@@ -781,6 +822,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const which = ['services', 'vehicles', 'areas', 'availability', 'routes'].filter(function (k) { return req.body[k] !== undefined; });
     if (which.indexOf('services') !== -1 && !ch.services.length) fail(400, 'Keep at least one service');
     if (which.indexOf('areas') !== -1 && !ch.areas.length) fail(400, 'Keep at least one area');
+    if (which.indexOf('areas') !== -1) await fillAreaCoords(ch.areas);
     if (which.indexOf('vehicles') !== -1 && prov.category_id === 'moving' && !ch.vehicles.length) fail(400, 'Keep at least one vehicle');
     if (Object.keys(patch).length > 1) { const u = await db.from('svc_providers').update(patch).eq('id', prov.id); if (u.error) fail(500, 'Could not save'); }
     await replaceChildren(prov.id, ch, which);
