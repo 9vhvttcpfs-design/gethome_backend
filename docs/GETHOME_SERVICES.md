@@ -89,3 +89,16 @@ and API access-control tests with a stub database.
 - **Customer service fee** – admin setting `svc_booking_fee` (₦, default 0 = off). Added to the job price at payment, kept by GetHome, excluded from commission and provider earnings. Refunded on a free cancellation, kept when a cancellation fee applies.
 - **Customer contact** – the customer gives a name and phone when booking. The provider sees them (with call and WhatsApp buttons) together with the exact address once the booking is **paid and confirmed**. To show contact earlier (at acceptance), change `AFTER_PAY` use in `providerView` in `services/routes.js`.
 - **Notifications** – in-app bell (polled every 20s) plus email. Browser pop-up alerts work while the page is open and permission was granted. There is no mobile push; that needs a push provider (FCM/OneSignal) and is not built.
+
+## v3: provider pricing and customer choice
+
+**Run order:** `..._services.sql`, `..._services_v2.sql`, then `migrations/2026_12_gethome_services_v3.sql`.
+
+- **How a price is made.** Every provider sets their own rates: a starting price and a per-km (movers) or per-room (cleaners) rate, extras for fridge/electronics, stairs and heavy items, loading/packing/extra-worker fees per vehicle, and optional **route prices** (pickup area to destination area, optionally per vehicle, e.g. Kuje to Lugbe ₦14,000, Kuje to Guzape ₦21,000). The system adds the customer's answers (distance, rooms, workers, ticked extras) to get each provider's own price. A matching route price replaces base + distance.
+- **Customer picks.** `POST /options` returns every provider (and, for moving, each vehicle that fits) with its own price, cheapest first and marked **Best price**. The cheapest is preselected; the customer can choose anyone. Booking then sends the job to that one provider only. Nothing is auto-assigned.
+- **If the chosen provider declines, times out, or the customer changes their mind** the booking stays open and the customer is notified to choose again (`GET /bookings/:id/options`, `POST /bookings/:id/choose`). Providers who already declined are not offered again.
+- **Provider sees the amount and their earnings before accepting** (unchanged).
+- **Rate advice.** `GET /rate-advice` gives providers the min / typical / max other verified providers in their city charge, and for a route the same for that route. Shown only when at least 3 providers compare; no individual provider's rates are revealed.
+- **Route area matching** is by name: the route's "from" and "to" must appear in the customer's pickup/destination area or address (the map fills the area name). Providers should use the area names customers see.
+- **Registration.** The site footer has "Register as a mover / moving company" and "Register as a cleaner / cleaning company". Cleaners can tick "I also offer fumigation"; they are then taken to add fumigation details (safety procedures, approved products, permit). It is the same account with a second provider profile. Fumigation jobs only go to providers with an approved permit.
+- Quote mode ("request quotations") is unchanged for complicated jobs. Quotation-only services are not shown in the price comparison.
