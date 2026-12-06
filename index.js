@@ -959,6 +959,58 @@ app.post('/api/agent/bank-details', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// ──────────────────────────────────────────────────────────
+// GETHOME STAFF AGENTS (agents GetHome hires; they list under GetHome's own
+// agency account / RC number and share the agency fee with GetHome).
+// Split % is the AGENT's share, admin-editable: app_settings 'gethome_staff_split_pct'.
+// Subscribing agents are unaffected: GetHome keeps 2.5% of their agency fee.
+// ──────────────────────────────────────────────────────────
+async function getStaffSplitPct() {
+  var pct = await getNumericSetting('gethome_staff_split_pct', 50);
+  return Math.min(100, Math.max(0, pct));
+}
+// Returns { fields, isStaffSale, staff, commission } - the property columns to write
+// when a listing is marked sold, and the amounts for the notification email.
+async function computeSaleCommission(property) {
+  var fee = parseFloat(property.agency_fee) || 0;
+  var staff = null;
+  if (property.created_by) {
+    const { data } = await adminClient.from('profiles')
+      .select('id, email, full_name, is_gethome_staff')
+      .eq('id', property.created_by).maybeSingle();
+    if (data && data.is_gethome_staff === true) staff = data;
+  }
+  if (!staff) {
+    var commission = Math.round(fee * 0.025);
+    return { fields: { commission_amount: commission }, isStaffSale: false, staff: null, commission: commission };
+  }
+  var pct = await getStaffSplitPct();
+  var agentShare = Math.round(fee * pct / 100);
+  var gethomeShare = Math.round(fee) - agentShare;
+  return {
+    fields: {
+      commission_amount: gethomeShare,        // GetHome's share (kept, nothing owed to GetHome)
+      is_staff_sale: true,
+      staff_agent_id: staff.id,
+      staff_split_pct: pct,
+      staff_commission_amount: agentShare,    // what GetHome pays the staff agent
+      staff_commission_paid: false,
+    },
+    isStaffSale: true, staff: staff, commission: gethomeShare, agentShare: agentShare, gethomeShare: gethomeShare, pct: pct, fee: fee,
+  };
+}
+async function getGethomeAgencyProfile() {
+  var id = null;
+  try {
+    const { data } = await adminClient.from('app_settings').select('setting_value').eq('setting_key', 'gethome_agency_id').maybeSingle();
+    id = data && data.setting_value ? String(data.setting_value).trim() : null;
+  } catch (e) {}
+  if (!id) return null;
+  const { data: prof } = await adminClient.from('profiles').select('*').eq('id', id).maybeSingle();
+  return prof || null;
+}
+
 // ──────────────────────────────────────────────────────────
 // MARK PROPERTY AS SOLD (admin only)
 // ──────────────────────────────────────────────────────────
@@ -979,20 +1031,30 @@ app.post('/api/admin/mark-sold', async (req, res) => {
       .eq('id', property_id)
       .single();
     if (fetchErr || !property) return res.status(404).json({ error: 'Property not found' });
-    const commission = Math.round(parseFloat(property.agency_fee) * 0.025);
+    if (property.is_sold) return res.status(400).json({ error: 'This listing is already marked as sold' });
+    const sale = await computeSaleCommission(property);
+    const commission = sale.commission;
     const { data: updated, error: updateErr } = await adminClient
       .from('properties')
-      .update({
+      .update(Object.assign({
         is_sold: true,
         sold_at: new Date().toISOString(),
         sold_price: sold_price,
-        commission_amount: commission,
-      })
+      }, sale.fields))
       .eq('id', property_id)
       .select()
       .single();
     if (updateErr) throw updateErr;
-    if (property.created_by) {
+    if (sale.isStaffSale) {
+      if (sale.staff.email) {
+        setImmediate(async function() {
+          try {
+            await sendCustomerEmail(sale.staff.email, 'Property Sold - Your Commission Share',
+              'Hello ' + (sale.staff.full_name || 'Agent') + ',\n\nYour listing "' + property.title + '" at ' + property.location + ' has been marked as sold.\n\nAgency fee: NGN ' + Number(sale.fee).toLocaleString('en-NG') + '\nYour share (' + sale.pct + '%): NGN ' + Number(sale.agentShare).toLocaleString('en-NG') + '\n\nGetHome will pay your share to your account.\n\nThe GetHome Team\nhttps://trygethome.online');
+          } catch (e) { console.error('Staff sold email error:', e.message); }
+        });
+      }
+    } else if (property.created_by) {
       const { data: agentProfile } = await adminClient
         .from('profiles')
         .select('email, full_name')
@@ -1021,7 +1083,7 @@ https://trygethome.online`
         });
       }
     }
-    res.json({ success: true, property: updated, commission_amount: commission });
+    res.json({ success: true, property: updated, commission_amount: commission, is_staff_sale: sale.isStaffSale, staff_commission_amount: sale.agentShare || 0, staff_split_pct: sale.pct || null });
   } catch (err) {
     console.error('Mark sold error:', err.message);
     res.status(500).json({ error: err.message });
@@ -1047,18 +1109,18 @@ app.post('/api/properties/:id/mark-sold', async (req, res) => {
 
     var soldPrice = parseFloat(req.body.sold_price);
     if (isNaN(soldPrice) || soldPrice <= 0) soldPrice = parseFloat(property.rent || property.price || 0);
-    var commission = Math.round((parseFloat(property.agency_fee) || 0) * 0.025);
+    const sale = await computeSaleCommission(property);
+    var commission = sale.commission;
 
-    const { data: updated, error: updateErr } = await adminClient.from('properties').update({
+    const { data: updated, error: updateErr } = await adminClient.from('properties').update(Object.assign({
       is_sold: true,
       sold_at: new Date().toISOString(),
       sold_price: soldPrice,
-      commission_amount: commission,
-    }).eq('id', req.params.id).select().single();
+    }, sale.fields)).eq('id', req.params.id).select().single();
     if (updateErr) throw updateErr;
 
     console.log('Listing marked sold by owner:', req.params.id, '| by:', user.id, '| price:', soldPrice);
-    res.json({ success: true, property: updated, commission_amount: commission });
+    res.json({ success: true, property: updated, commission_amount: commission, is_staff_sale: sale.isStaffSale, staff_commission_amount: sale.agentShare || 0 });
   } catch (err) {
     console.error('Agent mark-sold error:', err.message);
     res.status(500).json({ error: err.message });
@@ -1087,7 +1149,7 @@ app.get('/api/admin/transactions', async (req, res) => {
     if (agentIds.length > 0) {
       const { data: agents } = await adminClient
         .from('profiles')
-        .select('id, bank_name, account_number, account_name, email, full_name')
+        .select('id, bank_name, account_number, account_name, email, full_name, is_gethome_staff')
         .in('id', agentIds);
       (agents || []).forEach(function(a) { agentMap[a.id] = a; });
     }
@@ -1121,6 +1183,212 @@ app.post('/api/admin/mark-commission-paid', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// ──────────────────────────────────────────────────────────
+// GETHOME STAFF AGENTS - admin management
+// ──────────────────────────────────────────────────────────
+// POST /api/admin/gethome-agents/config  { agency_email | agency_id, split_pct? }
+// Points the feature at GetHome's own agency account and/or sets the agent's % share.
+app.post('/api/admin/gethome-agents/config', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const { agency_email, agency_id, split_pct } = req.body || {};
+    var out = {};
+    if (agency_email || agency_id) {
+      var q = adminClient.from('profiles').select('id, email, full_name, agency_name, cac_number, agent_type');
+      q = agency_id ? q.eq('id', agency_id) : q.ilike('email', String(agency_email).trim());
+      const { data: ag } = await q.maybeSingle();
+      if (!ag) return res.status(404).json({ error: 'No account found for that agency' });
+      if (ag.agent_type !== 'agency') return res.status(400).json({ error: 'That account is not an agency account' });
+      await adminClient.from('app_settings').upsert([{ setting_key: 'gethome_agency_id', setting_value: ag.id }], { onConflict: 'setting_key' });
+      out.agency = ag;
+    }
+    if (split_pct !== undefined && split_pct !== null && split_pct !== '') {
+      var n = parseFloat(split_pct);
+      if (isNaN(n) || n < 0 || n > 100) return res.status(400).json({ error: 'split_pct must be between 0 and 100' });
+      await adminClient.from('app_settings').upsert([{ setting_key: 'gethome_staff_split_pct', setting_value: String(n) }], { onConflict: 'setting_key' });
+      out.split_pct = n;
+    }
+    res.json(Object.assign({ success: true }, out));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/admin/gethome-agents  { email, password, full_name, phone? }
+app.post('/api/admin/gethome-agents', async (req, res) => {
+  var createdAuthId = null;
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    const fullName = String(req.body.full_name || '').trim();
+    if (!email || !fullName) return res.status(400).json({ error: 'email and full_name are required' });
+    if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+
+    const agency = await getGethomeAgencyProfile();
+    if (!agency) return res.status(400).json({ error: 'GetHome agency account is not set. Save it first via /api/admin/gethome-agents/config with agency_email.' });
+
+    const { data: created, error: cErr } = await adminClient.auth.admin.createUser({
+      email, password, email_confirm: true, user_metadata: { full_name: fullName },
+    });
+    if (cErr || !created?.user) return res.status(400).json({ error: cErr?.message || 'Could not create login' });
+    createdAuthId = created.user.id;
+    const id = createdAuthId;
+
+    // Same row the normal signup creates (profiles + agents), then promote it.
+    const { error: rpcErr } = await adminClient.rpc('create_agent_with_retry', {
+      p_id: id, p_email: email, p_full_name: fullName, p_phone: req.body.phone || null,
+      p_office_address: agency.office_address || null, p_city: agency.city || null,
+      p_experience: null, p_specialty: null, p_nin: null, p_cac: agency.cac_number || null,
+      p_about: null, p_country: 'NG', p_requested_gha_code: null,
+    });
+    if (rpcErr) throw new Error(rpcErr.message);
+
+    const staffFields = {
+      role: 'agent',
+      status: 'approved',
+      full_name: fullName,
+      is_gethome_staff: true,
+      staff_of_agency_id: agency.id,
+      agent_type: 'agency',
+      agency_name: agency.agency_name,
+      cac_number: agency.cac_number || null,
+      cac_verified: agency.cac_verified === true,
+      cac_verified_name: agency.cac_verified_name || null,
+      office_address: agency.office_address || null,
+      city: agency.city || null,
+      is_unlimited: true,
+      unlimited_listings: true,
+      unlimited_expires_at: null,
+      verification_level: agency.verification_level || 'verified',
+    };
+    const { error: upErr } = await adminClient.from('profiles').update(staffFields).eq('id', id);
+    if (upErr) throw new Error(upErr.message);
+    await adminClient.from('agents').update({ status: 'approved', agent_type: 'agency', agency_name: agency.agency_name, unlimited_listings: true }).eq('id', id);
+
+    setImmediate(async function() {
+      try {
+        await sendCustomerEmail(email, 'Your GetHome Agent Account',
+          'Hello ' + fullName + ',\n\nYour GetHome agent account is ready. Log in at https://trygethome.online with:\n\nEmail: ' + email + '\nPassword: the one your admin gave you\n\nListings you upload appear under ' + agency.agency_name + '.\n\nThe GetHome Team');
+      } catch (e) { console.error('Staff welcome email error:', e.message); }
+    });
+    res.json({ success: true, agent: { id, email, full_name: fullName, agency_name: agency.agency_name } });
+  } catch (err) {
+    if (createdAuthId) { try { await adminClient.auth.admin.deleteUser(createdAuthId); } catch (e) {} }
+    console.error('Create GetHome staff agent error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/admin/gethome-agents - staff agents with listing / sales / earnings totals
+app.get('/api/admin/gethome-agents', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const { data: staff, error } = await adminClient.from('profiles')
+      .select('id, email, full_name, phone, status, created_at, bank_name, account_number, account_name')
+      .eq('is_gethome_staff', true).order('created_at', { ascending: false });
+    if (error) throw error;
+    const ids = (staff || []).map(function(a) { return a.id; });
+    var props = [];
+    if (ids.length) {
+      const { data } = await adminClient.from('properties')
+        .select('id, created_by, is_sold, agency_fee, commission_amount, staff_commission_amount, staff_commission_paid')
+        .in('created_by', ids).or('is_deleted.eq.false,is_deleted.is.null');
+      props = data || [];
+    }
+    const split = await getStaffSplitPct();
+    const agency = await getGethomeAgencyProfile();
+    const list = (staff || []).map(function(a) {
+      var mine = props.filter(function(p) { return p.created_by === a.id; });
+      var sold = mine.filter(function(p) { return p.is_sold; });
+      var sum = function(arr, k, f) { return arr.filter(f || function() { return true; }).reduce(function(t, p) { return t + (parseFloat(p[k]) || 0); }, 0); };
+      return Object.assign({}, a, {
+        listings: mine.length,
+        sold_count: sold.length,
+        earned: sum(sold, 'staff_commission_amount'),
+        paid: sum(sold, 'staff_commission_amount', function(p) { return p.staff_commission_paid; }),
+        owed: sum(sold, 'staff_commission_amount', function(p) { return !p.staff_commission_paid; }),
+        gethome_share: sum(sold, 'commission_amount'),
+      });
+    });
+    res.json({ split_pct: split, agency: agency ? { id: agency.id, agency_name: agency.agency_name, cac_number: agency.cac_number } : null, agents: list });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/admin/gethome-agents/:id/sales - which properties this staff agent sold
+app.get('/api/admin/gethome-agents/:id/sales', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const { data, error } = await adminClient.from('properties')
+      .select('id, title, location, agency_fee, sold_price, sold_at, commission_amount, staff_split_pct, staff_commission_amount, staff_commission_paid, staff_commission_paid_at')
+      .eq('created_by', req.params.id).eq('is_sold', true).eq('is_staff_sale', true)
+      .order('sold_at', { ascending: false });
+    if (error) throw error;
+    res.json(data || []);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/admin/gethome-agents/:id/status  { active: boolean } - suspend / reactivate
+app.post('/api/admin/gethome-agents/:id/status', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const status = req.body.active === false ? 'disapproved' : 'approved';
+    const { data, error } = await adminClient.from('profiles').update({ status })
+      .eq('id', req.params.id).eq('is_gethome_staff', true).select('id');
+    if (error) throw error;
+    if (!data || !data.length) return res.status(404).json({ error: 'Staff agent not found' });
+    await adminClient.from('agents').update({ status }).eq('id', req.params.id);
+    res.json({ success: true, status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/admin/gethome-agents/:id/password  { password }
+app.post('/api/admin/gethome-agents/:id/password', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const password = String(req.body.password || '');
+    if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    const { data: p } = await adminClient.from('profiles').select('id').eq('id', req.params.id).eq('is_gethome_staff', true).maybeSingle();
+    if (!p) return res.status(404).json({ error: 'Staff agent not found' });
+    const { error } = await adminClient.auth.admin.updateUserById(req.params.id, { password });
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/admin/mark-staff-commission-paid  { property_id } - GetHome paid the agent's share
+app.post('/api/admin/mark-staff-commission-paid', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const { property_id } = req.body;
+    if (!property_id) return res.status(400).json({ error: 'property_id is required' });
+    const { data, error } = await adminClient.from('properties')
+      .update({ staff_commission_paid: true, staff_commission_paid_at: new Date().toISOString() })
+      .eq('id', property_id).eq('is_staff_sale', true).select('id');
+    if (error) return res.status(500).json({ error: error.message });
+    if (!data || !data.length) return res.status(404).json({ error: 'No staff sale found for that property' });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ──────────────────────────────────────────────────────────
 // GET ALL LISTINGS (admin only)
 // ──────────────────────────────────────────────────────────
