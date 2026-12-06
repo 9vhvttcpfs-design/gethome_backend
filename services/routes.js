@@ -31,6 +31,11 @@ const REQUIRED_DOCS = { moving: ['id', 'drivers_licence', 'vehicle_papers'], cle
 const DOC_TYPES = ['id', 'drivers_licence', 'vehicle_papers', 'insurance', 'permit', 'business_reg', 'certificate', 'reference', 'other'];
 const AFTER_PAY = ['PAYMENT_CONFIRMED', 'PROVIDER_EN_ROUTE', 'IN_PROGRESS', 'COMPLETED', 'SETTLEMENT_PENDING', 'SETTLED', 'DISPUTED', 'REFUNDED'];
 
+// Things the customer can tick so the provider sees them before accepting. Anything not in these lists is dropped.
+const HEAVY_ITEMS = ['generator', 'safe', 'piano', 'deep_freezer', 'washing_machine', 'ac_unit', 'gym_equipment', 'large_wardrobe'];
+const CLEAN_OPTIONS = ['deep_clean', 'inside_fridge', 'inside_oven', 'windows', 'laundry_ironing', 'carpet_upholstery', 'balcony_outdoor', 'post_construction', 'move_in_out', 'bring_supplies'];
+function pickMany(list, allowed) { return (Array.isArray(list) ? list : []).filter(function (x, i, a) { return allowed.indexOf(x) !== -1 && a.indexOf(x) === i; }); }
+
 // Only these form fields are kept, with limits. Anything else the client sends is dropped.
 function cleanDetails(category, d) {
   d = d || {};
@@ -38,13 +43,13 @@ function cleanDetails(category, d) {
   if (category === 'moving') {
     Object.assign(out, {
       items: str(d.items, 2000), furniture: str(d.furniture, 2000), luggage: str(d.luggage, 300),
-      volume: pickEnum(d.volume, ['few', 'some', 'many', 'full']), heavy_items: bool(d.heavy_items),
+      volume: pickEnum(d.volume, ['few', 'some', 'many', 'full']), heavy_items: bool(d.heavy_items), heavy_list: bool(d.heavy_items) ? pickMany(d.heavy_list, HEAVY_ITEMS) : [],
       estimated_volume_m3: num(d.estimated_volume_m3, 0, 200), packing_help: bool(d.packing_help), loading_help: bool(d.loading_help),
       workers_needed: int(d.workers_needed, 0, 12), electronics: bool(d.electronics), stairs: bool(d.stairs), floor_pickup: str(d.floor_pickup, 40), floor_dest: str(d.floor_dest, 40), size_sqm: num(d.size_sqm, 0, 5000),
     });
   } else {
     Object.assign(out, { bathrooms: int(d.bathrooms, 0, 30), size_sqm: num(d.size_sqm, 0, 100000), rooms: int(d.rooms, 0, 100) });
-    if (category === 'cleaning') out.frequency = pickEnum(d.frequency, ['once', 'weekly', 'biweekly', 'monthly']) || 'once';
+    if (category === 'cleaning') { out.frequency = pickEnum(d.frequency, ['once', 'weekly', 'biweekly', 'monthly']) || 'once'; out.cleaning_options = pickMany(d.cleaning_options, CLEAN_OPTIONS); }
     if (category === 'fumigation') { out.pest_type = str(d.pest_type, 80); out.severity = pickEnum(d.severity, ['low', 'medium', 'high']) || 'medium'; out.pets_children = bool(d.pets_children); }
   }
   Object.keys(out).forEach(function (k) { if (out[k] === null) delete out[k]; });
@@ -164,8 +169,11 @@ module.exports = function mountRoutes(app, db, core, extra) {
       out.address = b.address; out.lat = b.lat; out.lng = b.lng; out.dest_address = b.dest_address; out.dest_lat = b.dest_lat; out.dest_lng = b.dest_lng;
       const { data: cp } = await db.from('profiles').select('full_name, phone').eq('id', b.customer_id).maybeSingle();
       out.customer = { name: b.contact_name || (cp && cp.full_name), phone: b.contact_phone || (cp && cp.phone) };   // contact given on the booking, revealed only now
-      const urls = await core.signPaths(b.photo_paths || []);
-      out.photo_urls = (b.photo_paths || []).map(function (p) { return urls[p]; }).filter(Boolean);
+    }
+    // The customer's job photos describe the work, not who or where they are, so the provider sees them from the first offer.
+    if ((b.photo_paths || []).length) {
+      const urls = await core.signPaths(b.photo_paths);
+      out.photo_urls = b.photo_paths.map(function (p) { return urls[p]; }).filter(Boolean);
     }
     return out;
   }
@@ -181,6 +189,13 @@ module.exports = function mountRoutes(app, db, core, extra) {
     res.json({ enabled: s.enabled, booking_fee: s.booking_fee, pilot_cities: s.pilot_cities, accept_window_minutes: s.accept_window_minutes, cancel_policy: s.cancel_policy,
       categories: c.data || [], subcategories: sc.data || [], vehicle_types: v.data || [],
       price_bands: { moving: pick(s.price_rules.moving, ['min_per_km', 'max_per_km']), cleaning: pick(s.price_rules.cleaning, ['min_per_room', 'max_per_room']), fumigation: pick(s.price_rules.fumigation, ['min_per_room', 'max_per_room']) } });
+  }));
+  // Which states and cities have at least one verified provider, so the app can say "not yet available in your state".
+  app.get(base + '/coverage', wrap(async function (req, res) {
+    const { data } = await db.from('svc_providers').select('category_id, svc_provider_areas(state, city)').eq('status', 'verified');
+    const out = [];
+    (data || []).forEach(function (p) { (p.svc_provider_areas || []).forEach(function (a) { out.push({ category_id: p.category_id, state: a.state || '', city: a.city || '' }); }); });
+    res.set('Cache-Control', 'public, max-age=60').json({ coverage: out });
   }));
   function pick(o, keys) { const r = {}; keys.forEach(function (k) { if (o && o[k] !== undefined) r[k] = o[k]; }); return r; }
 
