@@ -159,7 +159,7 @@ module.exports = function createCore(db, hooks) {
         out.push({ provider_id: p.id, vehicle_id: v ? v.id : null, vehicle_type: v ? v.vehicle_type : null, name: p.business_name || p.full_name,
           rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed, team_size: p.team_size,
           distance_km: loc.distance === null ? null : Math.round(loc.distance * 10) / 10, price: pr.amount, breakdown: pr.breakdown,
-          route_price: pr.breakdown.some(function (b) { return b.label === 'Route price'; }), _p: p, _v: v });
+          route_price: pr.breakdown.some(function (b) { return b.label === 'Route price'; }), unavailable: pr.unavailable || [], _p: p, _v: v });
       });
     });
     out.sort(function (a, b) { return a.price - b.price || (b.rating_avg || 0) - (a.rating_avg || 0); });

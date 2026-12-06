@@ -238,11 +238,28 @@ function roomsOf(d) { return Math.max(1, (parseInt(d.bedrooms, 10) || parseInt(d
 
 // Price for ONE provider's own rates (used for instant bookings). Rates are clamped to the admin's approved band.
 // rate: {base_price, unit_price}; vehicle (moving): {vehicle_type, load_unload_fee, extra_worker_fee, packing_fee}
+// Optional extras. A provider offers an extra by setting its price (> 0). A requested extra the provider has not priced is
+// reported as unavailable and is never added to the total.
+const EXTRA_LABELS = {
+  electronics: 'Fridge / electronics handling', stairs: 'Stairs / no lift', heavy: 'Heavy items', loading_help: 'Loading & unloading', packing_help: 'Packing assistance',
+  deep_clean: 'Deep cleaning', inside_fridge: 'Inside the fridge', inside_oven: 'Inside the oven / cooker', windows: 'Windows and glass', laundry_ironing: 'Laundry and ironing',
+  carpet_upholstery: 'Carpets and upholstery', balcony_outdoor: 'Balcony / outdoor area', post_construction: 'Post-construction clean', move_in_out: 'Move-in / move-out clean', bring_supplies: 'Provider brings supplies',
+  outdoor_garden: 'Outdoor / garden area', roof_ceiling: 'Roof and ceiling', kitchen_deep: 'Kitchen deep treatment', follow_up_visit: 'Follow-up visit', rodent_proofing: 'Rodent proofing', termite_treatment: 'Termite treatment',
+};
 function priceFor(category, details, distanceKm, rate, vehicle, customRules) {
   const R = rules(customRules)[category];
   if (!R) throw new Error('Unknown category');
   const d = details || {};
   let amount, parts = [];
+  const unavailable = [];
+  const platform = !!rate.platform;                 // platform estimate: fall back to default fees when no provider prices exist
+  const ex = rate.extras || {};
+  const addExtra = function (key, wanted, fee, fallback) {
+    if (!wanted) return;
+    fee = Number(fee) || 0;
+    if (!fee && platform) fee = fallback || 0;
+    if (fee > 0) { amount += fee; parts.push([EXTRA_LABELS[key] || key, fee]); } else if (!platform) unavailable.push({ key: key, label: EXTRA_LABELS[key] || key });
+  };
   if (category === 'moving') {
     const perKm = clamp(rate.unit_price || R.per_km, R.min_per_km, R.max_per_km);
     const mult = (R.vehicle_multiplier || {})[vehicle && vehicle.vehicle_type] || 1;
@@ -255,16 +272,13 @@ function priceFor(category, details, distanceKm, rate, vehicle, customRules) {
       amount = base * mult + perKm * km;
       parts.push(['Base (' + (vehicle ? vehicle.vehicle_type : 'vehicle') + ')', base * mult], ['Distance ' + km + ' km', perKm * km]);
     }
-    const ex = rate.extras || {};
-    [['electronics', 'Fridge / electronics handling'], ['stairs', 'Stairs / no lift'], ['heavy', 'Heavy items']].forEach(function (x) {
-      const on = x[0] === 'heavy' ? d.heavy_items : d[x[0]];
-      const fee = Number(ex[x[0]]) || 0;
-      if (on && fee) { amount += fee; parts.push([x[1], fee]); }
-    });
-    if (d.loading_help) { const f = (vehicle && vehicle.load_unload_fee) || R.load_unload; amount += f; parts.push(['Loading & unloading', f]); }
+    addExtra('electronics', d.electronics, ex.electronics, 0);
+    addExtra('stairs', d.stairs, ex.stairs, 0);
+    addExtra('heavy', d.heavy_items, ex.heavy, 0);
+    addExtra('loading_help', d.loading_help, (vehicle && vehicle.load_unload_fee) || ex.loading_help, R.load_unload);
     const extra = Math.max(0, (parseInt(d.workers_needed, 10) || 0) - 2);
     if (extra) { const f = ((vehicle && vehicle.extra_worker_fee) || R.extra_worker) * extra; amount += f; parts.push(['Extra workers x' + extra, f]); }
-    if (d.packing_help) { const f = (vehicle && vehicle.packing_fee) || R.packing; amount += f; parts.push(['Packing assistance', f]); }
+    addExtra('packing_help', d.packing_help, (vehicle && vehicle.packing_fee) || ex.packing_help, R.packing);
   } else {
     const perRoom = clamp(rate.unit_price || R.per_room, R.min_per_room, R.max_per_room);
     const rooms = roomsOf(d);
@@ -274,25 +288,20 @@ function priceFor(category, details, distanceKm, rate, vehicle, customRules) {
       const m = (R.severity_multiplier || {})[d.severity] || 1;
       if (m !== 1) { const add = amount * (m - 1); amount += add; parts.push(['Severity (' + d.severity + ')', add]); }
     }
-    if (category === 'cleaning') {                              // the provider's own price for each extra the customer ticked
-      const ex = rate.extras || {};
-      (Array.isArray(d.cleaning_options) ? d.cleaning_options : []).forEach(function (k) {
-        const fee = Number(ex[k]) || 0;
-        if (fee) { amount += fee; parts.push([String(k).replace(/_/g, ' ').replace(/^./, function (c) { return c.toUpperCase(); }), fee]); }
-      });
-    }
     if (category === 'cleaning' && d.frequency && d.frequency !== 'once') {
       const off = amount * (R.frequency_discount_pct || 0) / 100; amount -= off; parts.push(['Recurring discount', -off]);
     }
+    const wantedExtras = category === 'cleaning' ? d.cleaning_options : d.fumigation_options;
+    (Array.isArray(wantedExtras) ? wantedExtras : []).forEach(function (k) { addExtra(k, true, ex[k], 0); });
   }
   amount = roundUp(amount, customRules && customRules.__currency === 'GHS' ? 1 : 100);
-  return { amount: amount, breakdown: parts.map(function (p) { return { label: p[0], amount: Math.round(p[1]) }; }), is_estimate: false };
+  return { amount: amount, breakdown: parts.map(function (p) { return { label: p[0], amount: Math.round(p[1]) }; }), is_estimate: false, unavailable: unavailable };
 }
 // Platform-level range shown BEFORE a provider is chosen. Always flagged as an estimate.
 function estimateRange(category, details, distanceKm, minRankVehicle, customRules) {
   const R = rules(customRules)[category];
   const veh = category === 'moving' ? { vehicle_type: minRankVehicle || 'small_truck' } : null;
-  const mid = priceFor(category, details, distanceKm, {}, veh, customRules).amount;
+  const mid = priceFor(category, details, distanceKm, { platform: true }, veh, customRules).amount;
   const spread = (R.estimate_spread_pct || 20) / 100;
   const step = customRules && customRules.__currency === 'GHS' ? 5 : 500;
   return { low: roundUp(mid * (1 - spread), step), high: roundUp(mid * (1 + spread), step), is_estimate: true };
@@ -318,5 +327,5 @@ function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, Number(n))); }
 
 function genCode(n) { let s = ''; for (let i = 0; i < (n || 4); i++) s += Math.floor(Math.random() * 10); return s; }
 
-module.exports = { STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, cancellationSettlement, bearingDeg, areaDistance, scheduledStart, haversineKm, roadDistanceKm,
+module.exports = { EXTRA_LABELS, STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, cancellationSettlement, bearingDeg, areaDistance, scheduledStart, haversineKm, roadDistanceKm,
   minVehicleRank, vehicleFits, routePriceFor, eligibility, matchProviders, inWindow, priceFor, estimateRange, rules, DEFAULT_RULES, DEFAULT_RULES_GHS, GH_REGIONS, currencyOfState, genCode, roundUp };

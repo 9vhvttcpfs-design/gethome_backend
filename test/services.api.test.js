@@ -155,7 +155,8 @@ test('nearby radar lists only in-range providers and never exposes exact coordin
     assert.equal(p.name, 'Sparkle Cleaners');
     assert.equal(p.bearing, 0);
     assert.ok(p.distance_km > 1 && p.distance_km < 3.5);
-    assert.ok(!('lat' in p) && !('lng' in p) && !('id' in p));
+    assert.ok(!('lat' in p) && !('lng' in p));
+    assert.equal(p.id, 'p1');            // the customer can tap a provider to see their price (same id the price list already uses)
     assert.equal((await call(s.base, 'GET', '/api/services/nearby?category=bogus&lat=9&lng=7', 't')).status, 400);
   } finally { s.close(); }
 });

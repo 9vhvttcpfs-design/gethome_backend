@@ -34,6 +34,8 @@ const AFTER_PAY = ['PAYMENT_CONFIRMED', 'PROVIDER_EN_ROUTE', 'IN_PROGRESS', 'COM
 // Things the customer can tick so the provider sees them before accepting. Anything not in these lists is dropped.
 const HEAVY_ITEMS = ['generator', 'safe', 'piano', 'deep_freezer', 'washing_machine', 'ac_unit', 'gym_equipment', 'large_wardrobe'];
 const CLEAN_OPTIONS = ['deep_clean', 'inside_fridge', 'inside_oven', 'windows', 'laundry_ironing', 'carpet_upholstery', 'balcony_outdoor', 'post_construction', 'move_in_out', 'bring_supplies'];
+const FUM_OPTIONS = ['outdoor_garden', 'roof_ceiling', 'kitchen_deep', 'follow_up_visit', 'rodent_proofing', 'termite_treatment'];
+const MOVE_EXTRAS = ['electronics', 'stairs', 'heavy', 'loading_help', 'packing_help'];
 function pickMany(list, allowed) { return (Array.isArray(list) ? list : []).filter(function (x, i, a) { return allowed.indexOf(x) !== -1 && a.indexOf(x) === i; }); }
 
 // Only these form fields are kept, with limits. Anything else the client sends is dropped.
@@ -50,7 +52,7 @@ function cleanDetails(category, d) {
   } else {
     Object.assign(out, { bathrooms: int(d.bathrooms, 0, 30), size_sqm: num(d.size_sqm, 0, 100000), rooms: int(d.rooms, 0, 100) });
     if (category === 'cleaning') { out.frequency = pickEnum(d.frequency, ['once', 'weekly', 'biweekly', 'monthly']) || 'once'; out.cleaning_options = pickMany(d.cleaning_options, CLEAN_OPTIONS); }
-    if (category === 'fumigation') { out.pest_type = str(d.pest_type, 80); out.severity = pickEnum(d.severity, ['low', 'medium', 'high']) || 'medium'; out.pets_children = bool(d.pets_children); }
+    if (category === 'fumigation') { out.fumigation_options = pickMany(d.fumigation_options, FUM_OPTIONS); out.pest_type = str(d.pest_type, 80); out.severity = pickEnum(d.severity, ['low', 'medium', 'high']) || 'medium'; out.pets_children = bool(d.pets_children); }
   }
   Object.keys(out).forEach(function (k) { if (out[k] === null) delete out[k]; });
   return out;
@@ -327,7 +329,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
       });
       if (!best) return;
       const brg = L.bearingDeg(lat, lng, best.a.lat, best.a.lng);
-      found.push({ name: p.business_name || String(p.full_name || 'Provider').split(' ')[0], distance_km: Math.round(best.d * 2) / 2, bearing: brg === null ? 0 : Math.round(brg / 10) * 10,
+      found.push({ id: p.id, name: p.business_name || String(p.full_name || 'Provider').split(' ')[0], distance_km: Math.round(best.d * 2) / 2, bearing: brg === null ? 0 : Math.round(brg / 10) * 10,
         rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed });
     });
     found.sort(function (a, b) { return a.distance_km - b.distance_km; });
@@ -379,7 +381,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
   }
   function publicOption(o, fee) {
     return { provider_id: o.provider_id, vehicle_id: o.vehicle_id, vehicle_type: o.vehicle_type, name: o.name, rating_avg: o.rating_avg, rating_count: o.rating_count, jobs_completed: o.jobs_completed,
-      team_size: o.team_size, distance_km: o.distance_km, price: o.price, service_fee: fee, total: o.price + fee, breakdown: o.breakdown, route_price: o.route_price, best: !!o.best };
+      team_size: o.team_size, distance_km: o.distance_km, price: o.price, service_fee: fee, total: o.price + fee, breakdown: o.breakdown, route_price: o.route_price, best: !!o.best, unavailable: (o.unavailable || []).map(function (u) { return u.label; }) };
   }
   // Compare providers: each one's own price for this exact job. The cheapest is marked best; the customer chooses.
   app.post(base + '/options', writeLimit, wrap(async function (req, res) {
@@ -705,10 +707,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
   // ───────── providers ─────────
   function cleanChildren(category, body, s, cur) {
     const services = (Array.isArray(body.services) ? body.services : []).slice(0, 30).map(function (x) {
+      const keys = category === 'cleaning' ? CLEAN_OPTIONS : category === 'fumigation' ? FUM_OPTIONS : MOVE_EXTRAS;
       return { subcategory_code: str(x.subcategory_code, 60), base_price: num(x.base_price, 0, 50000000) || 0, unit_price: num(x.unit_price, 0, 50000000) || 0, quote_only: bool(x.quote_only), active: x.active !== false,
-        extras: category === 'cleaning'
-          ? CLEAN_OPTIONS.reduce(function (o, k) { const v = num(x.extras && x.extras[k], 0, 5000000) || 0; if (v) o[k] = v; return o; }, {})      // price of each optional extra (ironing, carpets...)
-          : { electronics: num(x.extras && x.extras.electronics, 0, 5000000) || 0, stairs: num(x.extras && x.extras.stairs, 0, 5000000) || 0, heavy: num(x.extras && x.extras.heavy, 0, 5000000) || 0 } };
+        extras: keys.reduce(function (o, k) { const v = num(x.extras && x.extras[k], 0, 5000000) || 0; if (v > 0) o[k] = v; return o; }, {}) };      // only extras the provider priced are offered
     }).filter(function (x) { return x.subcategory_code; });
     const rules = (cur === 'GHS' ? s.price_rules_gh : s.price_rules)[category === 'moving' ? 'moving' : category] || (cur === 'GHS' ? L.DEFAULT_RULES_GHS : {})[category] || {};
     const lo = category === 'moving' ? rules.min_per_km : rules.min_per_room, hi = category === 'moving' ? rules.max_per_km : rules.max_per_room;

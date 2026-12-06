@@ -241,3 +241,16 @@ test('same-state providers match even outside their radius, and a travel state (
   const elsewhere = provider({ areas: [{ city: 'Kano', state: 'Kano', lat: 12, lng: 8.5, radius_km: 10 }] });
   assert.equal(L.matchProviders(b, [elsewhere], [5, 10, 20], ctx).providers.length, 0);
 });
+
+test('extras: priced extras are added, unpriced ones are reported and never charged', () => {
+  const d = { bedrooms: 2, cleaning_options: ['laundry_ironing', 'inside_oven'] };
+  const r = L.priceFor('cleaning', d, 0, { extras: { laundry_ironing: 3000 } }, null, {});
+  assert.ok(r.breakdown.some(b => b.label === 'Laundry and ironing' && b.amount === 3000));
+  assert.deepEqual(r.unavailable.map(u => u.key), ['inside_oven']);
+  const base = L.priceFor('cleaning', { bedrooms: 2 }, 0, {}, null, {});
+  assert.equal(r.amount - base.amount, 3000);
+  const m = L.priceFor('moving', { packing_help: true, stairs: true }, 10, { extras: { stairs: 2500 } }, { vehicle_type: 'small_van' }, {});
+  assert.deepEqual(m.unavailable.map(u => u.key), ['packing_help']);
+  const f = L.priceFor('fumigation', { bedrooms: 2, fumigation_options: ['follow_up_visit'] }, 0, { extras: { follow_up_visit: 5000 } }, null, {});
+  assert.ok(f.breakdown.some(b => b.amount === 5000) && f.unavailable.length === 0);
+});
