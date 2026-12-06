@@ -79,3 +79,13 @@ and API access-control tests with a stub database.
 5. Request a withdrawal; pay it from Admin > Financials; confirm the transfer webhook marks it paid.
 6. Cancel a paid booking (inside and outside 24h) and confirm the refund and fee.
 7. Raise a dispute and resolve it each of the three ways.
+
+## v2 additions: radar, map search, service fee, contact, alerts
+
+**Run order:** `migrations/2026_12_gethome_services.sql` first, then `migrations/2026_12_gethome_services_v2.sql`.
+
+- **Nearby radar** – `GET /api/services/nearby?category&lat&lng`. Returns only real, verified, online providers whose coverage reaches the point, as approximate distance (0.5 km steps) and bearing (10° steps) plus name and rating. Exact coordinates and ids are never sent. The animation is decoration; the dots are real data.
+- **Map search** – `GET /geocode?q=` and `GET /reverse?lat&lng` proxy OpenStreetMap Nominatim (1 request/second queue, 24h cache, generic User-Agent). Override with `GEOCODER_URL` / `GEOCODER_USER_AGENT`. Nominatim's public server is for light use; for heavy traffic point `GEOCODER_URL` at a paid or self-hosted geocoder. Map tiles come from OpenStreetMap (attribution shown); switch to a paid tile provider if volume grows.
+- **Customer service fee** – admin setting `svc_booking_fee` (₦, default 0 = off). Added to the job price at payment, kept by GetHome, excluded from commission and provider earnings. Refunded on a free cancellation, kept when a cancellation fee applies.
+- **Customer contact** – the customer gives a name and phone when booking. The provider sees them (with call and WhatsApp buttons) together with the exact address once the booking is **paid and confirmed**. To show contact earlier (at acceptance), change `AFTER_PAY` use in `providerView` in `services/routes.js`.
+- **Notifications** – in-app bell (polled every 20s) plus email. Browser pop-up alerts work while the page is open and permission was granted. There is no mobile push; that needs a push provider (FCM/OneSignal) and is not built.
