@@ -112,3 +112,72 @@ test('an underpaid or wrong-currency payment is never confirmed', async () => {
     assert.equal(out.mismatch, true);
   } finally { s.close(); }
 });
+
+test('map search and nearby radar need a signed-in user', async () => {
+  const s = await boot({ users: {} });
+  try {
+    for (const p of ['/api/services/geocode?q=wuse', '/api/services/reverse?lat=9&lng=7', '/api/services/nearby?category=cleaning&lat=9&lng=7']) {
+      assert.equal((await call(s.base, 'GET', p, null)).status, 401, p);
+    }
+  } finally { s.close(); }
+});
+
+test('map search returns clean places and caches repeated searches (one upstream call)', async () => {
+  const s = await boot({ users: { t: { id: 'u', email: 'a@b.c' } } });
+  const real = global.fetch; let upstream = 0;
+  global.fetch = async function (url, opts) {
+    if (String(url).indexOf('nominatim') !== -1) {
+      upstream++;
+      assert.match(opts.headers['User-Agent'], /GetHome-Services/);
+      return { ok: true, json: async () => [{ display_name: 'Wuse 2, Abuja, FCT, Nigeria', lat: '9.0765', lon: '7.4', address: { suburb: 'Wuse 2', city: 'Abuja', state: 'Federal Capital Territory' } }] };
+    }
+    return real(url, opts);
+  };
+  try {
+    const a = await call(s.base, 'GET', '/api/services/geocode?q=wuse%20abuja', 't');
+    assert.equal(a.status, 200);
+    assert.deepEqual([a.body[0].city, a.body[0].state, a.body[0].lat], ['Abuja', 'FCT', 9.0765]);
+    await call(s.base, 'GET', '/api/services/geocode?q=wuse%20abuja', 't');
+    assert.equal(upstream, 1);
+    assert.equal((await call(s.base, 'GET', '/api/services/geocode?q=ab', 't')).status, 400);
+  } finally { global.fetch = real; s.close(); }
+});
+
+test('nearby radar lists only in-range providers and never exposes exact coordinates', async () => {
+  const near = { id: 'p1', business_name: 'Sparkle Cleaners', full_name: 'Ada Obi', rating_avg: 4.5, rating_count: 8, jobs_completed: 20, svc_provider_areas: [{ lat: 9.0965, lng: 7.3986, radius_km: 30, city: 'Abuja' }] };
+  const far = { id: 'p2', business_name: 'Far Away Ltd', full_name: 'Bayo', rating_avg: 0, rating_count: 0, jobs_completed: 0, svc_provider_areas: [{ lat: 9.8, lng: 7.3986, radius_km: 30, city: 'Abuja' }] };
+  const s = await boot({ users: { t: { id: 'u', email: 'a@b.c' } }, tables: { svc_providers: [near, far], app_settings: [] } });
+  try {
+    const r = await call(s.base, 'GET', '/api/services/nearby?category=cleaning&lat=9.0765&lng=7.3986', 't');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.count, 1);
+    const p = r.body.providers[0];
+    assert.equal(p.name, 'Sparkle Cleaners');
+    assert.equal(p.bearing, 0);
+    assert.ok(p.distance_km > 1 && p.distance_km < 3.5);
+    assert.ok(!('lat' in p) && !('lng' in p) && !('id' in p));
+    assert.equal((await call(s.base, 'GET', '/api/services/nearby?category=bogus&lat=9&lng=7', 't')).status, 400);
+  } finally { s.close(); }
+});
+
+test('a booking needs a contact name and phone for the provider', async () => {
+  const s = await boot({ users: { t: { id: 'u', email: 'a@b.c' } }, tables: { svc_subcategories: { code: 'clean_deep' }, app_settings: [] } });
+  try {
+    const base = { category: 'cleaning', subcategory_code: 'clean_deep', city: 'Abuja', address: '1 Road', scheduled_date: '2099-01-01' };
+    let r = await call(s.base, 'POST', '/api/services/bookings', 't', base);
+    assert.equal(r.status, 400); assert.match(r.body.error, /name/i);
+    r = await call(s.base, 'POST', '/api/services/bookings', 't', Object.assign({ contact_name: 'Ada' }, base));
+    assert.equal(r.status, 400); assert.match(r.body.error, /phone/i);
+  } finally { s.close(); }
+});
+
+test('the pilot-city rule accepts Abuja suburbs and FCT but not other cities', async () => {
+  const s = await boot({ users: { t: { id: 'u', email: 'a@b.c' } }, tables: { svc_subcategories: { code: 'clean_deep' }, app_settings: [{ setting_key: 'svc_pilot_cities', setting_value: 'Abuja' }] } });
+  try {
+    const mk = function (city, state, address) { return { category: 'cleaning', subcategory_code: 'clean_deep', city: city, state: state, address: address, scheduled_date: '2099-01-01', contact_name: 'Ada', contact_phone: '08012345678' }; };
+    let r = await call(s.base, 'POST', '/api/services/bookings', 't', mk('Lagos', 'Lagos', '12 Admiralty Way'));
+    assert.equal(r.status, 400); assert.match(r.body.error, /currently available in: Abuja/i);
+    r = await call(s.base, 'POST', '/api/services/bookings', 't', mk('Gwarinpa', 'FCT', 'Plot 5 Gwarinpa'));
+    assert.notEqual(r.body.error && /currently available/i.test(r.body.error), true);
+  } finally { s.close(); }
+});

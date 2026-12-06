@@ -29,7 +29,7 @@ module.exports = function mountAdmin(app, db, core) {
     const pending = ['REQUESTED', 'MATCHING', 'PROVIDER_ACCEPTED', 'PAYMENT_PENDING'];
     const active = ['PAYMENT_CONFIRMED', 'PROVIDER_EN_ROUTE', 'IN_PROGRESS'];
     const done = ['COMPLETED', 'SETTLEMENT_PENDING', 'SETTLED'];
-    const { data: comm } = await db.from('svc_commissions').select('gross_amount, commission_amount, provider_amount, status');
+    const { data: comm } = await db.from('svc_commissions').select('gross_amount, commission_amount, provider_amount, booking_fee, status');
     const sum = function (arr, k, f) { return (arr || []).filter(f || function () { return true; }).reduce(function (t, r) { return t + Number(r[k]); }, 0); };
     const { count: pendingProviders } = await db.from('svc_providers').select('id', { count: 'exact', head: true }).in('status', ['pending', 'under_review']);
     const { count: openDisputes } = await db.from('svc_disputes').select('id', { count: 'exact', head: true }).eq('status', 'open');
@@ -43,6 +43,7 @@ module.exports = function mountAdmin(app, db, core) {
       transaction_value: sum(comm, 'gross_amount', function (c) { return c.status !== 'reversed'; }),
       commission_revenue: sum(comm, 'commission_amount', function (c) { return real.indexOf(c.status) !== -1; }),
       commission_pending: sum(comm, 'commission_amount', function (c) { return c.status === 'held'; }),
+      service_fee_revenue: sum(comm, 'booking_fee', function (c) { return real.indexOf(c.status) !== -1; }),
       provider_payouts: sum(comm, 'provider_amount', function (c) { return c.status === 'paid_out'; }),
       provider_owed: sum(comm, 'provider_amount', function (c) { return c.status === 'earned'; }),
       pending_providers: pendingProviders || 0, open_disputes: openDisputes || 0, payout_requests: payoutReq || 0, refunds_needing_attention: failedRefunds || 0,
@@ -195,19 +196,21 @@ module.exports = function mountAdmin(app, db, core) {
     const { data: pay } = await db.from('svc_payments').select('amount, refunded_amount').eq('booking_id', b.id).in('status', ['paid', 'partially_refunded']).limit(1).maybeSingle();
     if (!c || !pay) bad(400, 'No paid booking to settle');
     const paid = Number(pay.amount) - Number(pay.refunded_amount || 0);
+    const feePart = Math.min(paid, Number(c.booking_fee || 0));
+    const paidBase = paid - feePart;                       // the job price; the service fee is only refunded on a full refund
     let refundAmt = 0, status = '';
     if (outcome === 'refund') { refundAmt = paid; status = 'resolved_refund'; }
-    else if (outcome === 'split') { refundAmt = Math.round(+req.body.refund_amount * 100) / 100; if (!(refundAmt > 0 && refundAmt < paid)) bad(400, 'Partial refund must be more than 0 and less than NGN ' + paid); status = 'resolved_split'; }
+    else if (outcome === 'split') { refundAmt = Math.round(+req.body.refund_amount * 100) / 100; if (!(refundAmt > 0 && refundAmt < paidBase)) bad(400, 'Partial refund must be more than 0 and less than the job price of NGN ' + paidBase); status = 'resolved_split'; }
     else { if (!b.provider_completed_at) bad(400, 'The provider never marked this job complete. Refund the customer or send it back to the provider.'); status = 'resolved_provider'; }
     if (refundAmt > 0) {
       const r = await core.refundPayment(b.id, refundAmt, 'Dispute: ' + (note || d.reason), req.admin.id);
       if (!r.ok) bad(502, 'The refund could not be sent: ' + r.error + '. Nothing was changed; retry it from Financials.');
     }
     if (outcome === 'refund') {
-      await db.from('svc_commissions').update({ status: 'reversed' }).eq('booking_id', b.id);
+      await db.from('svc_commissions').update({ status: 'reversed', booking_fee: 0 }).eq('booking_id', b.id);
       await core.transition(b.id, 'DISPUTED', 'REFUNDED', 'admin', req.admin.id, {}, 'Dispute resolved: refund');
     } else {
-      const left = paid - refundAmt;
+      const left = paidBase - refundAmt;
       const calc = L.calcCommission(left, c.commission_pct);          // same locked-in rate on what remains
       await db.from('svc_commissions').update({ gross_amount: calc.gross, commission_amount: calc.commission, provider_amount: calc.provider, status: 'earned', earned_at: new Date().toISOString() }).eq('booking_id', b.id);
       await core.transition(b.id, 'DISPUTED', 'SETTLEMENT_PENDING', 'admin', req.admin.id, { customer_confirmed_at: new Date().toISOString() }, 'Dispute resolved: ' + outcome);
@@ -244,7 +247,7 @@ module.exports = function mountAdmin(app, db, core) {
 
   // ───────── finance ─────────
   async function financeRows(q) {
-    let sel = db.from('svc_commissions').select('booking_id, provider_id, gross_amount, commission_pct, commission_amount, provider_amount, status, earned_at, payout_id, created_at, svc_bookings(ref, category_id, city, status, customer_id, scheduled_date), svc_providers(business_name, full_name)').order('created_at', { ascending: false }).limit(5000);
+    let sel = db.from('svc_commissions').select('booking_id, provider_id, gross_amount, commission_pct, commission_amount, provider_amount, booking_fee, status, earned_at, payout_id, created_at, svc_bookings(ref, category_id, city, status, customer_id, scheduled_date), svc_providers(business_name, full_name)').order('created_at', { ascending: false }).limit(5000);
     if (q.from) sel = sel.gte('created_at', String(q.from)); if (q.to) sel = sel.lte('created_at', String(q.to) + 'T23:59:59');
     if (q.provider) sel = sel.eq('provider_id', String(q.provider)); if (q.status) sel = sel.eq('status', String(q.status));
     const { data } = await sel;
@@ -261,16 +264,17 @@ module.exports = function mountAdmin(app, db, core) {
     const { data: payouts } = await db.from('svc_payouts').select('*, svc_providers(business_name, full_name)').order('requested_at', { ascending: false }).limit(100);
     const { data: pend } = await db.from('svc_payments').select('reference, amount, created_at, booking_id').eq('status', 'pending').lt('created_at', new Date(Date.now() - 10 * 60000).toISOString()).limit(100);
     res.json({ gross: sum('gross_amount', function (r) { return r.status !== 'reversed'; }), commission: sum('commission_amount', function (r) { return r.status === 'earned' || r.status === 'paid_out'; }),
+      service_fees: sum('booking_fee', function (r) { return r.status === 'earned' || r.status === 'paid_out'; }),
       commission_held: sum('commission_amount', function (r) { return r.status === 'held'; }), provider_earnings: sum('provider_amount', function (r) { return r.status === 'earned' || r.status === 'paid_out'; }),
       provider_paid_out: sum('provider_amount', function (r) { return r.status === 'paid_out'; }), rows: rows, payouts: payouts || [], stale_pending_payments: pend || [] });
   }));
   app.get(base + '/finance.csv', guard, wrap(async function (req, res) {
     const rows = await financeRows(req.query);
     const esc = function (v) { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : /^[=+\-@]/.test(s) ? "'" + s : s; };   // also blocks spreadsheet formula injection
-    const head = ['Booking', 'Service', 'City', 'Date', 'Provider', 'Gross', 'Commission %', 'GetHome commission', 'Provider earnings', 'Ledger status', 'Booking status', 'Payment ref', 'Payment status', 'Refunded'];
+    const head = ['Booking', 'Service', 'City', 'Date', 'Provider', 'Gross', 'Commission %', 'GetHome commission', 'Service fee', 'Provider earnings', 'Ledger status', 'Booking status', 'Payment ref', 'Payment status', 'Refunded'];
     const lines = [head.join(',')].concat(rows.map(function (r) {
       const b = r.svc_bookings || {}, p = r.svc_providers || {}, pay = r.payment || {};
-      return [b.ref, b.category_id, b.city, b.scheduled_date, p.business_name || p.full_name, r.gross_amount, r.commission_pct, r.commission_amount, r.provider_amount, r.status, b.status, pay.reference, pay.status, pay.refunded_amount].map(esc).join(',');
+      return [b.ref, b.category_id, b.city, b.scheduled_date, p.business_name || p.full_name, r.gross_amount, r.commission_pct, r.commission_amount, r.booking_fee, r.provider_amount, r.status, b.status, pay.reference, pay.status, pay.refunded_amount].map(esc).join(',');
     }));
     res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', 'attachment; filename="gethome-services-finance.csv"');
     res.send(lines.join('\n'));
@@ -315,7 +319,7 @@ module.exports = function mountAdmin(app, db, core) {
   }));
 
   // ───────── configuration ─────────
-  const NUMERIC = { svc_commission_pct: [0, 100], svc_accept_window_minutes: [1, 240], svc_quote_window_hours: [1, 168], svc_auto_confirm_hours: [1, 336], svc_min_payout: [0, 10000000] };
+  const NUMERIC = { svc_commission_pct: [0, 100], svc_accept_window_minutes: [1, 240], svc_quote_window_hours: [1, 168], svc_auto_confirm_hours: [1, 336], svc_min_payout: [0, 10000000], svc_booking_fee: [0, 100000] };
   app.get(base + '/config', guard, wrap(async function (req, res) {
     const s = await core.settings(true);
     const [c, sc, v] = await Promise.all([db.from('svc_categories').select('*').order('sort'), db.from('svc_subcategories').select('*').order('sort'), db.from('svc_vehicle_types').select('*').order('rank')]);

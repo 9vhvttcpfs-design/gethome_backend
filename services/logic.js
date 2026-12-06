@@ -62,6 +62,20 @@ function scheduledStart(b) {
   return isNaN(d.getTime()) ? null : d;
 }
 
+// Cancellation of a booking that carried a service fee. The cancellation fee applies to the JOB price only; the
+// service fee is refunded on a free cancellation and kept by GetHome when a cancellation fee applies.
+function cancellationSettlement(booking, paidTotal, bookingFee, policy, now) {
+  const total = Number(paidTotal) || 0;
+  const fee = Math.min(total, Math.max(0, Number(bookingFee) || 0));
+  const base = total - fee;
+  const out = cancellationOutcome(booking, base, policy, now);
+  if (!out.allowed) return { allowed: false, reason: out.reason, cancel_fee: 0, booking_fee_kept: 0, refund: 0 };
+  if (total <= 0) return { allowed: true, cancel_fee: 0, booking_fee_kept: 0, refund: 0 };
+  const cancelFee = out.fee;
+  const kept = cancelFee > 0 ? fee : 0;
+  return { allowed: true, cancel_fee: cancelFee, booking_fee_kept: kept, refund: fromKobo(toKobo(total) - toKobo(cancelFee) - toKobo(kept)) };
+}
+
 // ── geography ──
 function haversineKm(lat1, lng1, lat2, lng2) {
   const nums = [lat1, lng1, lat2, lng2].map(Number);
@@ -75,6 +89,13 @@ function haversineKm(lat1, lng1, lat2, lng2) {
 function roadDistanceKm(lat1, lng1, lat2, lng2) {
   const d = haversineKm(lat1, lng1, lat2, lng2);
   return d === null ? null : Math.round(d * 1.3 * 10) / 10;
+}
+// Compass bearing in degrees (0 = north, 90 = east) from point 1 to point 2. Used by the radar.
+function bearingDeg(lat1, lng1, lat2, lng2) {
+  if ([lat1, lng1, lat2, lng2].some(function (n) { return n === null || n === undefined || n === '' || !isFinite(Number(n)); })) return null;
+  const rad = Math.PI / 180, p1 = Number(lat1) * rad, p2 = Number(lat2) * rad, dl = (Number(lng2) - Number(lng1)) * rad;
+  const y = Math.sin(dl) * Math.cos(p2), x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return (Math.atan2(y, x) / rad + 360) % 360;
 }
 const norm = function (s) { return String(s || '').trim().toLowerCase(); };
 
@@ -240,5 +261,5 @@ function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, Number(n))); }
 
 function genCode(n) { let s = ''; for (let i = 0; i < (n || 4); i++) s += Math.floor(Math.random() * 10); return s; }
 
-module.exports = { STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, scheduledStart, haversineKm, roadDistanceKm,
+module.exports = { STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, cancellationSettlement, bearingDeg, areaDistance, scheduledStart, haversineKm, roadDistanceKm,
   minVehicleRank, vehicleFits, eligibility, matchProviders, inWindow, priceFor, estimateRange, rules, DEFAULT_RULES, genCode, roundUp };

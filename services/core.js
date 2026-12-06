@@ -27,6 +27,7 @@ module.exports = function createCore(db, hooks) {
       quote_window_hours: num('svc_quote_window_hours', 24),
       auto_confirm_hours: num('svc_auto_confirm_hours', 48),
       min_payout: num('svc_min_payout', 5000),
+      booking_fee: Math.max(0, num('svc_booking_fee', 0)),
       pilot_cities: String(m.svc_pilot_cities || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean),
       cancel_policy: typeof m.svc_cancel_policy === 'object' && m.svc_cancel_policy ? m.svc_cancel_policy : {},
       price_rules: typeof m.svc_price_rules === 'object' && m.svc_price_rules ? m.svc_price_rules : {},
@@ -224,8 +225,9 @@ module.exports = function createCore(db, hooks) {
       return { handled: true, paid: true, orphan: true };
     }
     const calc = L.calcCommission(b.agreed_amount, s.commission_pct);   // rate is locked in at payment time
+    const serviceFee = Math.max(0, Math.round((Number(pay.amount) - Number(b.agreed_amount)) * 100) / 100);   // what was paid on top of the job price
     await db.from('svc_commissions').upsert([{ booking_id: b.id, provider_id: b.provider_id, gross_amount: calc.gross, commission_pct: calc.commission_pct,
-      commission_amount: calc.commission, provider_amount: calc.provider, status: 'held' }], { onConflict: 'booking_id' });
+      commission_amount: calc.commission, provider_amount: calc.provider, booking_fee: serviceFee, status: 'held' }], { onConflict: 'booking_id' });
     const { data: prov } = await db.from('svc_providers').select('user_id').eq('id', b.provider_id).maybeSingle();
     await notify(b.customer_id, 'customer', b.id, 'payment_confirmed', 'Payment confirmed',
       'We received NGN ' + Number(pay.amount).toLocaleString() + ' for booking ' + b.ref + '. Your confirmation code is ' + startCode + '. Give it to the provider when they arrive to start the job.', { ref: b.ref });
@@ -315,10 +317,14 @@ module.exports = function createCore(db, hooks) {
     const s = await settings();
     const { data: pay } = await db.from('svc_payments').select('amount, refunded_amount, status').eq('booking_id', b.id).in('status', ['paid', 'partially_refunded']).limit(1).maybeSingle();
     const paid = pay ? Number(pay.amount) - Number(pay.refunded_amount || 0) : 0;
-    const out = L.cancellationOutcome(b, paid, s.cancel_policy, new Date());
+    const { data: cm } = paid > 0 ? await db.from('svc_commissions').select('booking_fee').eq('booking_id', b.id).maybeSingle() : { data: null };
+    const feePart = paid > 0 ? Math.min(paid, Number((cm && cm.booking_fee) || 0)) : 0;
+    const out = L.cancellationSettlement(b, paid, feePart, s.cancel_policy, new Date());
     if (!out.allowed && actorType !== 'admin') return { error: out.reason };
-    const fee = waiveFee ? 0 : (out.allowed ? out.fee : 0);
-    const refundAmt = paid - fee;
+    const waived = !!waiveFee || !out.allowed;
+    const fee = waived ? 0 : out.cancel_fee;            // cancellation fee on the job price
+    const keptServiceFee = fee > 0 ? feePart : 0;
+    const refundAmt = Math.round((paid - fee - keptServiceFee) * 100) / 100;
     const row = await transition(b.id, b.status, 'CANCELLED', actorType, actorId, { cancel_reason: reason || null, cancelled_by: actorType, cancelled_at: new Date().toISOString() }, reason || null);
     if (!row) return { error: 'This booking just changed. Please refresh.' };
     await db.from('svc_booking_offers').update({ status: 'withdrawn' }).eq('booking_id', b.id).in('status', ['offered', 'quoted']);
@@ -327,8 +333,8 @@ module.exports = function createCore(db, hooks) {
       if (fee > 0) {                                  // the retained fee is shared like any other earning
         const calc = L.calcCommission(fee, s.commission_pct);
         await db.from('svc_commissions').update({ gross_amount: calc.gross, commission_pct: calc.commission_pct, commission_amount: calc.commission,
-          provider_amount: calc.provider, status: 'earned', earned_at: new Date().toISOString() }).eq('booking_id', b.id);
-      } else await db.from('svc_commissions').update({ status: 'reversed' }).eq('booking_id', b.id);
+          provider_amount: calc.provider, booking_fee: keptServiceFee, status: 'earned', earned_at: new Date().toISOString() }).eq('booking_id', b.id);
+      } else await db.from('svc_commissions').update({ status: 'reversed', booking_fee: 0 }).eq('booking_id', b.id);
       if (refundAmt > 0) {
         const r = await refundPayment(b.id, refundAmt, 'Cancellation: ' + (reason || ''), actorId);
         if (r.ok) await transition(b.id, 'CANCELLED', 'REFUNDED', 'system', null, {}, 'Refund processed');

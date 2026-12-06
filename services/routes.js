@@ -9,6 +9,21 @@ const int = function (v, lo, hi) { const n = parseInt(v, 10); return isFinite(n)
 const bool = function (v) { return v === true || v === 'true' || v === 1 || v === '1'; };
 const pickEnum = function (v, list) { return list.indexOf(v) !== -1 ? v : null; };
 
+// "08012345678" / "+234 801 234 5678" -> "2348012345678". Returns null when it cannot be a phone number.
+function cleanPhone(v) {
+  const d = String(v || '').replace(/\D/g, '');
+  if (!d) return null;
+  if (d.indexOf('234') === 0 && d.length >= 12 && d.length <= 13) return d;
+  if (d.charAt(0) === '0' && d.length === 11) return '234' + d.slice(1);
+  if (d.length === 10) return '234' + d;
+  return d.length >= 8 && d.length <= 15 ? d : null;
+}
+// The pilot list is city names; Abuja also matches FCT / Federal Capital Territory, and suburbs found in the address.
+function inPilot(pilots, text) {
+  const t = String(text || '').toLowerCase();
+  return pilots.some(function (c) { return t.indexOf(c) !== -1 || (c === 'abuja' && /(^|[^a-z])(fct|federal capital)/.test(t)); });
+}
+
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const fail = function (status, msg) { throw new HttpError(status, msg); };
 
@@ -124,6 +139,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
     }
     const { data: pay } = await db.from('svc_payments').select('status, amount, paid_at, refunded_amount').eq('booking_id', b.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
     out.payment = pay || null;
+    const s0 = await core.settings();
+    out.service_fee = pay && pay.status !== 'failed' && pay.status !== 'pending' ? Math.max(0, Number(pay.amount) - Number(b.agreed_amount || 0)) : s0.booking_fee;
+    out.total_due = b.agreed_amount ? Number(b.agreed_amount) + s0.booking_fee : null;
     const { data: hist } = await db.from('svc_status_history').select('to_status, note, actor_type, created_at').eq('booking_id', b.id).order('id');
     out.history = hist || [];
     const { data: rv } = await db.from('svc_reviews').select('rating, comment').eq('booking_id', b.id).maybeSingle();
@@ -145,7 +163,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (paid) {
       out.address = b.address; out.lat = b.lat; out.lng = b.lng; out.dest_address = b.dest_address; out.dest_lat = b.dest_lat; out.dest_lng = b.dest_lng;
       const { data: cp } = await db.from('profiles').select('full_name, phone').eq('id', b.customer_id).maybeSingle();
-      out.customer = { name: cp && cp.full_name, phone: cp && cp.phone };
+      out.customer = { name: b.contact_name || (cp && cp.full_name), phone: b.contact_phone || (cp && cp.phone) };   // contact given on the booking, revealed only now
       const urls = await core.signPaths(b.photo_paths || []);
       out.photo_urls = (b.photo_paths || []).map(function (p) { return urls[p]; }).filter(Boolean);
     }
@@ -160,7 +178,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
       db.from('svc_subcategories').select('*').eq('active', true).order('sort'),
       db.from('svc_vehicle_types').select('*').eq('active', true).order('rank'),
     ]);
-    res.json({ enabled: s.enabled, pilot_cities: s.pilot_cities, accept_window_minutes: s.accept_window_minutes, cancel_policy: s.cancel_policy,
+    res.json({ enabled: s.enabled, booking_fee: s.booking_fee, pilot_cities: s.pilot_cities, accept_window_minutes: s.accept_window_minutes, cancel_policy: s.cancel_policy,
       categories: c.data || [], subcategories: sc.data || [], vehicle_types: v.data || [],
       price_bands: { moving: pick(s.price_rules.moving, ['min_per_km', 'max_per_km']), cleaning: pick(s.price_rules.cleaning, ['min_per_room', 'max_per_room']), fumigation: pick(s.price_rules.fumigation, ['min_per_room', 'max_per_room']) } });
   }));
@@ -181,6 +199,82 @@ module.exports = function mountRoutes(app, db, core, extra) {
     res.json({ path: path, url: signed[path] || null });
   }));
   const ownsPaths = function (user, paths) { return (paths || []).every(function (p) { return typeof p === 'string' && p.indexOf(user.id + '/') === 0 && p.indexOf('..') === -1; }); };
+
+  // ───────── map search (OpenStreetMap Nominatim through the backend) + nearby radar ─────────
+  // Public Nominatim allows ~1 request/second and asks apps to identify themselves. We queue requests, cache results and
+  // send a generic app User-Agent. For heavy traffic point GEOCODER_URL at a paid/self-hosted Nominatim-compatible service.
+  const geoCache = new Map();
+  let geoQueue = Promise.resolve();
+  function geoFetch(path) {
+    const hit = geoCache.get(path);
+    if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return Promise.resolve(hit.data);
+    const run = geoQueue.then(function () {
+      return new Promise(function (r) { setTimeout(r, 1100); });
+    }).then(function () {
+      return fetch((process.env.GEOCODER_URL || 'https://nominatim.openstreetmap.org') + path, {
+        headers: { 'User-Agent': process.env.GEOCODER_USER_AGENT || 'GetHome-Services/1.0 (+https://trygethome.online)', 'Accept-Language': 'en' },
+      });
+    }).then(function (r) {
+      if (!r.ok) throw new HttpError(502, 'Map search is busy. Please try again in a moment.');
+      return r.json();
+    }).then(function (data) {
+      if (geoCache.size > 500) geoCache.delete(geoCache.keys().next().value);
+      geoCache.set(path, { at: Date.now(), data: data });
+      return data;
+    });
+    geoQueue = run.catch(function () {});
+    return run;
+  }
+  function place(x) {
+    const a = x.address || {};
+    const city = a.city || a.town || a.municipality || a.city_district || a.suburb || a.village || a.county || '';
+    let state = a.state || '';
+    if (/federal capital/i.test(state)) state = 'FCT';
+    return { label: x.display_name, lat: Math.round(parseFloat(x.lat) * 1e6) / 1e6, lng: Math.round(parseFloat(x.lon) * 1e6) / 1e6, city: city, state: state, area: a.suburb || a.neighbourhood || a.city_district || '' };
+  }
+  const geoLimit = limiter(60 * 1000, 40, 'Too many map searches. Please wait a moment.');
+  app.get(base + '/geocode', geoLimit, wrap(async function (req, res) {
+    await userFrom(req);
+    const q = str(req.query.q, 150);
+    if (!q || q.length < 3) fail(400, 'Type at least 3 characters');
+    const data = await geoFetch('/search?format=jsonv2&addressdetails=1&limit=6&countrycodes=ng&q=' + encodeURIComponent(q));
+    res.json((Array.isArray(data) ? data : []).filter(function (x) { return isFinite(parseFloat(x.lat)); }).map(place));
+  }));
+  app.get(base + '/reverse', geoLimit, wrap(async function (req, res) {
+    await userFrom(req);
+    const lat = num(req.query.lat, -90, 90), lng = num(req.query.lng, -180, 180);
+    if (lat === null || lng === null) fail(400, 'Invalid location');
+    const data = await geoFetch('/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=' + lat.toFixed(5) + '&lon=' + lng.toFixed(5));
+    res.json(data && data.lat ? place(data) : { label: '', lat: lat, lng: lng, city: '', state: '', area: '' });
+  }));
+
+  // Real, currently-available providers around a point, for the radar. Only approximate distance and compass direction are sent
+  // (never exact coordinates), and only verified providers that are online and whose own coverage reaches the point.
+  app.get(base + '/nearby', limiter(60 * 1000, 30, 'Too many requests. Please slow down.'), wrap(async function (req, res) {
+    await userFrom(req);
+    const category = pickEnum(req.query.category, ['moving', 'cleaning', 'fumigation']);
+    const lat = num(req.query.lat, -90, 90), lng = num(req.query.lng, -180, 180);
+    if (!category || lat === null || lng === null) fail(400, 'Choose a service and a location');
+    const s = await core.settings();
+    const radius = Math.min(s.radius_steps[s.radius_steps.length - 1], num(req.query.radius, 1, 200) || s.radius_steps[s.radius_steps.length - 1]);
+    const { data } = await db.from('svc_providers')
+      .select('id, business_name, full_name, rating_avg, rating_count, jobs_completed, svc_provider_areas(lat, lng, radius_km, city)')
+      .eq('category_id', category).eq('status', 'verified').eq('is_online', true).limit(500);
+    const found = [];
+    (data || []).forEach(function (p) {
+      let best = null;
+      (p.svc_provider_areas || []).forEach(function (a) {
+        const d = L.haversineKm(lat, lng, a.lat, a.lng);
+        if (d !== null && d <= Number(a.radius_km) && d <= radius && (!best || d < best.d)) best = { d: d, a: a };
+      });
+      if (!best) return;
+      const brg = L.bearingDeg(lat, lng, best.a.lat, best.a.lng);
+      found.push({ name: p.business_name || String(p.full_name || 'Provider').split(' ')[0], distance_km: Math.round(best.d * 2) / 2, bearing: brg === null ? 0 : Math.round(brg / 10) * 10,
+        rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed });
+    });
+    found.sort(function (a, b) { return a.distance_km - b.distance_km; });
+    res.json({ radius_km: radius, steps: s.radius_steps, count: found.length, providers: found.slice(0, 30) });
+  }));
 
   // ───────── estimate + booking creation ─────────
   async function resolveRoute(category, body) {
@@ -204,7 +298,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const rank = category === 'moving' ? L.minVehicleRank(details, vts) : null;
     const veh = rank ? (vts.find(function (v) { return v.rank === rank; }) || {}).code : null;
     const est = L.estimateRange(category, details, route.distance_km || 0, veh, s.price_rules);
-    res.json({ low: est.low, high: est.high, is_estimate: true, distance_km: route.distance_km, distance_source: route.distance_source, recommended_vehicle: veh,
+    res.json({ low: est.low, high: est.high, service_fee: s.booking_fee, is_estimate: true, distance_km: route.distance_km, distance_source: route.distance_source, recommended_vehicle: veh,
       note: 'This is an estimate. The confirmed price is shown once a provider accepts or quotes.' });
   }));
 
@@ -227,9 +321,12 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (!subRow) fail(400, 'Choose the type of ' + category + ' service you need');
     const city = str(req.body.city, 80), address = str(req.body.address, 300);
     if (!city || !address) fail(400, 'Enter the service location (city and address)');
-    if (s.pilot_cities.length && s.pilot_cities.indexOf(city.toLowerCase()) === -1) {
+    if (s.pilot_cities.length && !inPilot(s.pilot_cities, [city, req.body.state, address].join(' '))) {
       fail(400, 'GetHome Services is currently available in: ' + s.pilot_cities.map(function (c) { return c.charAt(0).toUpperCase() + c.slice(1); }).join(', ') + '. We are expanding soon.');
     }
+    const contactName = str(req.body.contact_name, 100), contactPhone = cleanPhone(req.body.contact_phone);
+    if (!contactName) fail(400, 'Enter the name the provider should ask for');
+    if (!contactPhone) fail(400, 'Enter a phone number the provider can call (shared only after you pay)');
     const date = str(req.body.scheduled_date, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) fail(400, 'Choose a date');
     const today = new Date(Date.now() + 3600000).toISOString().slice(0, 10);            // Nigeria is UTC+1
@@ -250,7 +347,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
       ref: await newRef(), customer_id: user.id, category_id: category, subcategory_code: sub, status: 'REQUESTED', pricing_mode: mode,
       state: str(req.body.state, 80), city: city, address: address, lat: route.lat, lng: route.lng,
       dest_address: category === 'moving' ? str(req.body.dest_address, 300) : null, dest_lat: route.dest_lat, dest_lng: route.dest_lng, distance_km: route.distance_km,
-      scheduled_date: date, scheduled_time: time, details: details, photo_paths: photos, estimate_low: est.low, estimate_high: est.high,
+      contact_name: contactName, contact_phone: contactPhone, scheduled_date: date, scheduled_time: time, details: details, photo_paths: photos, estimate_low: est.low, estimate_high: est.high,
     };
     const ins = await db.from('svc_bookings').insert([row]).select().single();
     if (ins.error) { console.error('svc booking insert failed:', ins.error.message); fail(500, 'Could not create the booking'); }
@@ -337,8 +434,11 @@ module.exports = function mountRoutes(app, db, core, extra) {
       if (!row) fail(409, 'This booking just changed. Please refresh.');
     } else if (b.status !== 'PAYMENT_PENDING') fail(400, 'This booking is not ready for payment');
     if (!(Number(b.agreed_amount) > 0)) fail(400, 'No confirmed price yet');
-    const link = await core.createPaymentLink(b, user, Number(b.agreed_amount));
-    res.json(link);
+    const s = await core.settings();
+    const total = Math.round((Number(b.agreed_amount) + s.booking_fee) * 100) / 100;      // price + GetHome service fee, shown to the customer first
+    await db.from('svc_bookings').update({ booking_fee: s.booking_fee }).eq('id', b.id);
+    const link = await core.createPaymentLink(b, user, total);
+    res.json(Object.assign({ job_price: Number(b.agreed_amount), service_fee: s.booking_fee, total: total }, link));
   }));
   // Reconcile after returning from the payment page (covers a delayed webhook). Same idempotent handler.
   app.post(base + '/bookings/:id/verify-payment', writeLimit, wrap(async function (req, res) {

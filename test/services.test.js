@@ -169,3 +169,28 @@ test('haversine: Abuja to Lagos is roughly 530 km straight line', () => {
   assert.ok(d > 500 && d < 560);
   assert.equal(L.haversineKm(null, 1, 2, 3), null);
 });
+
+// ── service fee, radar bearing ──
+test('cancelling free refunds the job price AND the service fee', () => {
+  const o = L.cancellationSettlement({ status: 'PAYMENT_CONFIRMED', scheduled_date: '2026-12-20', scheduled_time: '10:00' }, 102000, 2000, null, new Date('2026-12-18T10:00:00Z'));
+  assert.deepEqual([o.cancel_fee, o.booking_fee_kept, o.refund], [0, 0, 102000]);
+});
+test('a late cancellation charges the fee on the job price only and GetHome keeps the service fee', () => {
+  const o = L.cancellationSettlement({ status: 'PAYMENT_CONFIRMED', scheduled_date: '2026-12-20', scheduled_time: '10:00' }, 102000, 2000, null, new Date('2026-12-19T20:00:00Z'));
+  assert.equal(o.cancel_fee, 10000); assert.equal(o.booking_fee_kept, 2000); assert.equal(o.refund, 90000);
+  assert.equal(o.cancel_fee + o.booking_fee_kept + o.refund, 102000);
+});
+test('a started job cannot be cancelled even with a service fee', () => {
+  assert.equal(L.cancellationSettlement({ status: 'IN_PROGRESS' }, 102000, 2000).allowed, false);
+});
+test('unpaid cancellation with a configured service fee costs nothing', () => {
+  const o = L.cancellationSettlement({ status: 'PAYMENT_PENDING', scheduled_date: '2026-12-20' }, 0, 2000);
+  assert.deepEqual([o.allowed, o.cancel_fee, o.refund], [true, 0, 0]);
+});
+test('compass bearing: north 0, east 90, south 180, west 270', () => {
+  assert.equal(Math.round(L.bearingDeg(9, 7, 10, 7)), 0);
+  assert.equal(Math.round(L.bearingDeg(9, 7, 9, 8)), 90);
+  assert.equal(Math.round(L.bearingDeg(9, 7, 8, 7)), 180);
+  assert.equal(Math.round(L.bearingDeg(9, 7, 9, 6)), 270);
+  assert.equal(L.bearingDeg(null, 7, 9, 6), null);
+});
