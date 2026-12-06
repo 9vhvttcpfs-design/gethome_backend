@@ -108,6 +108,8 @@ require('./growth/socialLeads')(app, adminClient);
 require('./growth/studio')(app, adminClient);
 const goals = require('./growth/goals')(app, adminClient, { isAgentSubActive, sendAdminEmail });
 setInterval(goals.runDaily, 10 * 60 * 1000); // the admin's morning list, when switched on
+// GetHome Services marketplace (moving, cleaning, fumigation). Additive; see services/index.js
+const services = require('./services')(app, adminClient, { sendCustomerEmail, sendAdminEmail });
 const customerMail = require('./growth/customerMail')(app, adminClient);
 // Daily, weekly and monthly customer updates: checks every 10 minutes whether one is due (switched on in Admin Tools).
 setInterval(customerMail.runScheduled, 10 * 60 * 1000);
@@ -10170,6 +10172,12 @@ app.post('/api/flutterwave/webhook', async (req, res) => {
 
     const event = req.body;
 
+    // GetHome Services provider payouts (Flutterwave transfer events) - handled by the services module only.
+    if (event && event.data && typeof event.data.reference === 'string' && event.data.reference.indexOf('GHSVP-') === 0) {
+      try { await services.handleTransferWebhook(event.data); } catch (e) { console.error('Services transfer webhook error:', e.message); return res.status(500).json({ error: 'retry' }); }
+      return res.json({ received: true });
+    }
+
     console.log('Webhook received - status:', event?.data?.status, '| payment_type:', event?.data?.meta?.payment_type, '| amount:', event?.data?.amount);
     console.log('Webhook meta full:', JSON.stringify(event?.data?.meta));
 
@@ -10217,6 +10225,14 @@ app.post('/api/flutterwave/webhook', async (req, res) => {
     var txRef = verifiedData.tx_ref || event?.data?.tx_ref;
     var amount = parseFloat(verifiedData.amount || event?.data?.amount || 0);
     var customerEmail = verifiedData.customer?.email || event?.data?.customer?.email;
+
+    // GetHome Services booking payments (tx_ref GHSVC-...). Idempotent; non-matching references fall through untouched.
+    if (txRef && String(txRef).indexOf('GHSVC-') === 0) {
+      try {
+        await services.handlePaymentWebhook({ tx_ref: txRef, status: status, amount: amount, currency: verifiedData.currency || event?.data?.currency, id: verifiedData.id || txId });
+      } catch (e) { console.error('Services payment webhook error:', e.message); return res.status(500).json({ error: 'retry' }); }
+      return res.json({ received: true });
+    }
 
     var paymentType = verifiedMeta?.payment_type || null;
     var metaAgentId = verifiedMeta?.agent_id || null;
@@ -14211,7 +14227,7 @@ app.get('/api/settings', async (req, res) => {
     var callerIsAdmin = false;
     try { callerIsAdmin = !!(await verifyAdminToken(req)); } catch (e) { callerIsAdmin = false; }
     (settings || []).forEach(function(s) {
-      if (!callerIsAdmin && privateKeys.indexOf(s.setting_key) !== -1) return;
+      if (!callerIsAdmin && (privateKeys.indexOf(s.setting_key) !== -1 || String(s.setting_key).indexOf('svc_') === 0)) return;
       result[s.setting_key] = s.setting_json || s.setting_value;
     });
 
