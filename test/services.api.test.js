@@ -205,3 +205,16 @@ test('options: each provider gets its own price, cheapest is marked best, and th
     assert.equal(anon.status, 401);
   } finally { s.close(); }
 });
+
+test('nearby radar also lists providers in the same state beyond the search radius', async () => {
+  const lugbe = { id: 'p3', business_name: 'Lugbe Cleaners', full_name: 'Ngozi', rating_avg: 0, rating_count: 0, jobs_completed: 0, svc_provider_areas: [{ lat: 8.9, lng: 7.4, radius_km: 200, city: 'Lugbe', state: 'FCT' }] };
+  const s = await boot({ users: { t: { id: 'u', email: 'a@b.c' } }, tables: { svc_providers: [lugbe], app_settings: [] } });
+  try {
+    const r = await call(s.base, 'GET', '/api/services/nearby?category=cleaning&lat=8.6&lng=7.0&state=Federal%20Capital%20Territory', 't');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.count, 1);
+    assert.equal(r.body.providers[0].in_state_only, true);
+    const other = await call(s.base, 'GET', '/api/services/nearby?category=cleaning&lat=8.6&lng=7.0&state=Lagos', 't');
+    assert.equal(other.body.count, 0);
+  } finally { s.close(); }
+});

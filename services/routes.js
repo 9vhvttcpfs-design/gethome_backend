@@ -321,16 +321,21 @@ module.exports = function mountRoutes(app, db, core, extra) {
       }
     }
     const found = [];
+    const wantState = L.stateKey(req.query.state);
     (data || []).forEach(function (p) {
-      let best = null;
+      let best = null, inState = null;
       (p.svc_provider_areas || []).forEach(function (a) {
         const d = L.haversineKm(lat, lng, a.lat, a.lng);
         if (d !== null && d <= Number(a.radius_km) && d <= radius && (!best || d < best.d)) best = { d: d, a: a };
+        // Same state counts too (also states a provider travels to), even beyond the search radius or without coordinates.
+        if (wantState && L.stateKey(a.state) === wantState && (!inState || (d !== null && (inState.d === null || d < inState.d)))) inState = { d: d, a: a };
       });
-      if (!best) return;
-      const brg = L.bearingDeg(lat, lng, best.a.lat, best.a.lng);
-      found.push({ id: p.id, name: p.business_name || String(p.full_name || 'Provider').split(' ')[0], distance_km: Math.round(best.d * 2) / 2, bearing: brg === null ? 0 : Math.round(brg / 10) * 10,
-        rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed });
+      const pick = best || inState;
+      if (!pick) return;
+      const brg = pick.a.lat !== null && pick.a.lat !== undefined ? L.bearingDeg(lat, lng, pick.a.lat, pick.a.lng) : null;
+      const dist = pick.d === null ? radius * 0.85 : pick.d;
+      found.push({ id: p.id, name: p.business_name || String(p.full_name || 'Provider').split(' ')[0], distance_km: Math.round(dist * 2) / 2, bearing: brg === null ? (parseInt(String(p.id).replace(/\W/g, '').slice(0, 4), 16) % 36) * 10 : Math.round(brg / 10) * 10,
+        in_state_only: !best, rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed });
     });
     found.sort(function (a, b) { return a.distance_km - b.distance_km; });
     res.json({ radius_km: radius, steps: s.radius_steps, count: found.length, providers: found.slice(0, 30) });

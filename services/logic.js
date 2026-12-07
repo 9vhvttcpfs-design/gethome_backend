@@ -327,5 +327,5 @@ function clamp(n, lo, hi) { return Math.min(hi, Math.max(lo, Number(n))); }
 
 function genCode(n) { let s = ''; for (let i = 0; i < (n || 4); i++) s += Math.floor(Math.random() * 10); return s; }
 
-module.exports = { EXTRA_LABELS, STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, cancellationSettlement, bearingDeg, areaDistance, scheduledStart, haversineKm, roadDistanceKm,
+module.exports = { stateKey, EXTRA_LABELS, STATUSES, TRANSITIONS, canTransition, toKobo, calcCommission, cancellationOutcome, cancellationSettlement, bearingDeg, areaDistance, scheduledStart, haversineKm, roadDistanceKm,
   minVehicleRank, vehicleFits, routePriceFor, eligibility, matchProviders, inWindow, priceFor, estimateRange, rules, DEFAULT_RULES, DEFAULT_RULES_GHS, GH_REGIONS, currencyOfState, genCode, roundUp };
