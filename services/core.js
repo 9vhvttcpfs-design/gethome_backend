@@ -14,7 +14,13 @@ module.exports = function createCore(db, hooks) {
   let cache = null, cacheAt = 0;
   async function settings(force) {
     if (!force && cache && Date.now() - cacheAt < 15000) return cache;
-    const { data } = await db.from('app_settings').select('setting_key, setting_value, setting_json').like('setting_key', 'svc\\_%');
+    const { data, error } = await db.from('app_settings').select('setting_key, setting_value, setting_json').like('setting_key', 'svc\\_%');
+    // A failed read must never be mistaken for "no settings": that silently reset the search radius (and fees) to the defaults for a while.
+    const failed = !!error || !Array.isArray(data);
+    if (failed) {
+      console.error('svc settings read failed:', error && error.message);
+      if (cache) { cacheAt = Date.now() - 10000; return cache; }       // keep the last good settings and retry in a few seconds
+    }
     const m = {};
     (data || []).forEach(function (r) { m[r.setting_key] = r.setting_json || r.setting_value; });
     const num = function (k, d) { const n = parseFloat(m[k]); return isFinite(n) ? n : d; };
@@ -37,7 +43,7 @@ module.exports = function createCore(db, hooks) {
       price_rules_gh: typeof m.svc_price_rules_gh === 'object' && m.svc_price_rules_gh ? m.svc_price_rules_gh : {},
       templates: typeof m.svc_templates === 'object' && m.svc_templates ? m.svc_templates : {},
     };
-    cacheAt = Date.now();
+    cacheAt = failed ? Date.now() - 12000 : Date.now();      // after a failed first read, retry within seconds
     return cache;
   }
   function bust() { cache = null; }
