@@ -16259,7 +16259,7 @@ app.post('/api/ai/chat', async (req, res) => {
     // Handle human handoff
     var handoffContact = null;
     if (requirements.wants_human) {
-      handoffContact = await handleHumanHandoff(conversation, requirements, conversationText);
+      handoffContact = await handleHumanHandoff(conversation, requirements, conversationText, foundProperties && foundProperties[0] ? foundProperties[0].created_by : null);
     }
 
     // Save/update lead if customer has shared contact info or wants inspection
@@ -16359,28 +16359,26 @@ async function upsertAiLead(conversation, requirements, conversationText, topPro
 
 // Human handoff
 // Human handoff. Routes to the SA covering the location; if none is available, to GetHome Realestate's line. Returns the contact the customer should be shown (WhatsApp link).
-async function handleHumanHandoff(conversation, requirements, conversationText) {
+async function handleHumanHandoff(conversation, requirements, conversationText, agentId) {
   try {
-    await adminClient.from('ai_conversations').update({ status: 'handed_off' }).eq('id', conversation.id);
+    const alreadyHandedOff = conversation.status === 'handed_off';        // later messages in the same chat must not notify again
+    if (!alreadyHandedOff) await adminClient.from('ai_conversations').update({ status: 'handed_off' }).eq('id', conversation.id);
 
     var loc = requirements.location || requirements.city || '';
     var summary = [requirements.bedrooms ? requirements.bedrooms + ' bedroom' : null, requirements.property_type,
       requirements.purpose ? 'for ' + requirements.purpose : null, loc ? 'in ' + loc : null].filter(Boolean).join(' ');
-    var contact = await handoffRouting.resolveHandoffContact(loc, summary);
+    var contact = await handoffRouting.resolveHandoffContact(loc, summary, { agentId: agentId });
 
     var handoffMsg = 'Customer requested human assistance.\n\nConversation summary:\n' + conversationText.substring(0, 500);
     var title = '🤖 AI Handoff — Customer Needs Human Assistance';
 
-    if (contact.role === 'SA') {
+    // Tell the person the customer is being sent to (SA, listing agent or GHA). When it goes to GetHome's own line there is
+    // nobody to notify in the app, so the admin is no longer spammed with a "no SA found" message for every chat.
+    if (!alreadyHandedOff && contact.id && ['SA', 'AGENT', 'GHA'].indexOf(contact.role) !== -1) {
       await adminClient.from('notifications').insert([{
         recipient_type: contact.role, recipient_id: contact.id, type: 'ai_handoff',
         title: title,
         message: handoffMsg, is_read: false,
-      }]);
-    } else {
-      await adminClient.from('notifications').insert([{
-        recipient_type: 'ADMIN', recipient_id: '00000000-0000-0000-0000-000000000000', type: 'ai_handoff',
-        title: '🤖 AI Handoff — No SA Found for Territory (customer sent to GetHome line)', message: handoffMsg, is_read: false,
       }]);
     }
     console.log('AI handoff triggered | routed to:', contact.role, contact.code || '');
