@@ -113,6 +113,9 @@ const services = require('./services')(app, adminClient, { sendCustomerEmail, se
 const customerMail = require('./growth/customerMail')(app, adminClient);
 // Daily, weekly and monthly customer updates: checks every 10 minutes whether one is due (switched on in Admin Tools).
 setInterval(customerMail.runScheduled, 10 * 60 * 1000);
+// Automatic customer invitations (homes + GetHome Services) and agent subscribe / renew reminders. On by default; switches in Admin Tools > Customer Emails.
+const lifecycleMail = require('./growth/lifecycleMail')(app, adminClient);
+setInterval(lifecycleMail.run, 15 * 60 * 1000);
 require('./growth/outreachAdmin')(app, adminClient);
 require('./growth/discovery')(app, adminClient);
 require('./growth/messaging')(app, adminClient);
@@ -6930,6 +6933,15 @@ function loadSent(){
 function loadCustomers(){
   $('listTitle').textContent='Customer Emails';$('listMsg').textContent='';var list=$('list');list.textContent='';
   list.appendChild(mk('div','msg','Invite registered customers back to find a home, a commercial space or a shortlet. Every email has buttons for each and an unsubscribe link.'));
+  // Automatic emails (growth/lifecycleMail.js): no writing needed, on unless switched off here.
+  var auto=mk('div');auto.style.cssText='border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:8px 0 14px';
+  auto.appendChild(mk('div',null,'Automatic emails'));
+  auto.appendChild(mk('div','msg','Sent by themselves between 8am and 7pm, within the daily limit below, each with an unsubscribe link.'));
+  function autoRow(key,label){var row=mk('label');row.style.cssText='display:block;margin:6px 0;cursor:pointer';var cb=mk('input');cb.type='checkbox';cb.style.marginRight='8px';row.appendChild(cb);row.appendChild(document.createTextNode(label));auto.appendChild(row);cb.onchange=function(){var b={};b[key]=cb.checked;am.className='msg';am.textContent='Saving...';api('/api/growth/lifecycle-mail','PUT',b).then(function(){am.className='msg ok';am.textContent='Saved.';}).catch(function(e){cb.checked=!cb.checked;am.className='msg err';am.textContent=e.message;});};return cb;}
+  var cCust=autoRow('customers','Customers: every 2 weeks, an invitation to rent, buy or shortlet and to book movers, cleaning and fumigation, with the newest listings');
+  var cAgent=autoRow('agents','Agents and agencies: a monthly nudge to subscribe, reminders 7 days and 1 day before a plan ends, and reminders to renew after it ends');
+  var am=mk('div','msg','');auto.appendChild(am);list.appendChild(auto);
+  api('/api/growth/lifecycle-mail','GET').then(function(d){cCust.checked=!!d.customers;cAgent.checked=!!d.agents;}).catch(function(e){am.className='msg err';am.textContent=e.message;});
   var count=mk('div','msg','Counting customers...');list.appendChild(count);
   api('/api/growth/customer-mail/audience','GET').then(function(a){count.textContent=a.can_email+' customers can be emailed ('+a.customers+' registered, '+a.unsubscribed+' unsubscribed or bounced).';}).catch(function(e){count.className='msg err';count.textContent=e.message;});
   var sj=mk('input');sj.value='Still looking for the right place?';sj.placeholder='Subject';sj.style.width='100%';

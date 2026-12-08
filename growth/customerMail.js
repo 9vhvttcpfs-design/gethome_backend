@@ -18,7 +18,7 @@ const SCHEDULE_KEY = 'customer_schedule';
 const FREQUENCIES = ['monthly', 'weekly', 'daily']; // when several are due, the rarer one goes first
 const LAGOS = 3600000; // Nigeria is UTC+1 all year
 const PURPOSES = ['rent', 'sale', 'shortlet'];
-const BUTTONS = [['Find a home to rent', 'tab=rent'], ['Buy a property', 'tab=sale'], ['Find commercial space', 'type=commercial'], ['Book a shortlet', 'tab=shortlet']];
+const BUTTONS = [['Find a home to rent', 'tab=rent'], ['Buy a property', 'tab=sale'], ['Find commercial space', 'type=commercial'], ['Book a shortlet', 'tab=shortlet'], ['Book movers, cleaning or fumigation', 'tab=services']];
 // The latest moment (Nigeria clock, held in the UTC fields) at or before `local` when this update falls due.
 function dueAt(frequency, day, hour, local) {
   const y = local.getUTCFullYear(), mo = local.getUTCMonth(), date = local.getUTCDate();
