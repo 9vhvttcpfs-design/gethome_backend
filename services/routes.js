@@ -48,6 +48,8 @@ function cleanDetails(category, d) {
       volume: pickEnum(d.volume, ['few', 'some', 'many', 'full']), heavy_items: bool(d.heavy_items), heavy_list: bool(d.heavy_items) ? pickMany(d.heavy_list, HEAVY_ITEMS) : [],
       estimated_volume_m3: num(d.estimated_volume_m3, 0, 200), packing_help: bool(d.packing_help), loading_help: bool(d.loading_help),
       workers_needed: int(d.workers_needed, 0, 12), electronics: bool(d.electronics), stairs: bool(d.stairs), floor_pickup: str(d.floor_pickup, 40), floor_dest: str(d.floor_dest, 40), size_sqm: num(d.size_sqm, 0, 5000),
+      move_kind: pickEnum(d.move_kind, ['household', 'office', 'goods']) || 'household',
+      goods_type: str(d.goods_type, 80), goods_weight: pickEnum(d.goods_weight, ['under_500kg', '500kg_1t', '1t_3t', '3t_10t', 'over_10t']),
     });
   } else {
     Object.assign(out, { bathrooms: int(d.bathrooms, 0, 30), size_sqm: num(d.size_sqm, 0, 100000), rooms: int(d.rooms, 0, 100) });
@@ -457,6 +459,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const photos = Array.isArray(req.body.photo_paths) ? req.body.photo_paths.slice(0, 8) : [];
     if (!ownsPaths(user, photos)) fail(400, 'Invalid photo');
     const details = cleanDetails(category, req.body.details);
+    if (category === 'moving' && details.move_kind === 'goods' && !details.items) fail(400, 'Tell us what goods or materials you are moving');
     const route = await resolveRoute(category, req.body);
     if (category === 'moving' && route.distance_km === null) fail(400, 'Add the pickup and destination location, or enter the distance in km');
     const mode = req.body.pricing_mode === 'quote' ? 'quote' : 'instant';

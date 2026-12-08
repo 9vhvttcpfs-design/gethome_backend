@@ -113,6 +113,13 @@ function minVehicleRank(details, vehicleTypes) {
     const bigEnough = types.find(function (t) { return (t.capacity_m3 || 0) >= m3; });
     rank = Math.max(rank, bigEnough ? bigEnough.rank : types[types.length - 1].rank);
   }
+  // Goods and materials: the stated weight decides the smallest vehicle that can carry it.
+  const KG = { under_500kg: 500, '500kg_1t': 1000, '1t_3t': 3000, '3t_10t': 10000, over_10t: 20000 };
+  const kg = KG[details.goods_weight];
+  if (kg) {
+    const strong = types.find(function (t) { return (t.capacity_kg || 0) >= kg; });
+    rank = Math.max(rank, strong ? strong.rank : types[types.length - 1].rank);
+  }
   return rank;
 }
 // A bigger truck may serve a smaller job; a smaller one never serves a bigger job.

@@ -134,6 +134,12 @@ test('heavy items force at least a medium truck, a full load bumps one size', ()
   assert.equal(L.minVehicleRank({ bedrooms: 2, volume: 'full' }, VT), 4);
   assert.equal(L.minVehicleRank({ bedrooms: 1, estimated_volume_m3: 30 }, VT), 5);
 });
+test('goods weight picks a vehicle that can carry it', () => {
+  const kgTypes = VT.map((t, i) => Object.assign({}, t, { capacity_kg: [500, 1000, 2000, 5000, 10000, 20000][i] }));
+  assert.equal(L.minVehicleRank({ move_kind: 'goods', goods_weight: 'under_500kg' }, kgTypes), 1);
+  assert.equal(L.minVehicleRank({ move_kind: 'goods', goods_weight: '1t_3t' }, kgTypes), 4);
+  assert.equal(L.minVehicleRank({ move_kind: 'goods', goods_weight: 'over_10t' }, kgTypes), 6);
+});
 test('provider with too few workers is skipped', () => {
   assert.equal(L.matchProviders(mbooking({ bedrooms: 1, workers_needed: 4 }), [mover('pickup', 2)], [5], ctx).providers.length, 0);
 });
