@@ -620,13 +620,22 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const user = await userFrom(req);
     const b = await ownBooking(user, req.params.id);
     const { data: pays } = await db.from('svc_payments').select('reference').eq('booking_id', b.id).eq('status', 'pending').order('created_at', { ascending: false }).limit(3);
+    const seen = { paid: false, failed: false, pending: false, mismatch: false };
     for (const p of pays || []) {
       const r = await core.flwCall('GET', '/transactions/verify_by_reference?tx_ref=' + encodeURIComponent(p.reference));
       const d = r.json && r.json.data;
-      if (r.ok && d) await core.handlePayment({ tx_ref: p.reference, status: d.status, amount: d.amount, currency: d.currency, id: d.id });
+      if (!r.ok || !d) { seen.pending = true; continue; }          // Flutterwave has no finished transaction for it yet
+      const h = await core.handlePayment({ tx_ref: p.reference, status: d.status, amount: d.amount, currency: d.currency, id: d.id });
+      if (h.mismatch) seen.mismatch = true;
+      else if (h.paid || h.duplicate) seen.paid = true;
+      else if (['failed', 'cancelled'].indexOf(String(d.status || '').toLowerCase()) !== -1) seen.failed = true;
+      else seen.pending = true;
     }
     const fresh = await loadBooking(b.id);
-    res.json({ status: fresh.status });
+    // One plain answer for the customer: paid / mismatch / pending / failed / none (no payment was started).
+    const confirmed = ['PAYMENT_CONFIRMED', 'PROVIDER_EN_ROUTE', 'IN_PROGRESS', 'COMPLETED', 'SETTLEMENT_PENDING', 'SETTLED'].indexOf(fresh.status) !== -1;
+    const outcome = confirmed || seen.paid ? 'paid' : seen.mismatch ? 'mismatch' : seen.pending ? 'pending' : seen.failed ? 'failed' : 'none';
+    res.json({ status: fresh.status, outcome: outcome });
   }));
   app.post(base + '/bookings/:id/confirm', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);
