@@ -865,6 +865,37 @@ app.post('/api/admin/reject-agent', async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+// Admin support tool: confirm a user's email by hand when their verification link expired or was replaced
+// and they cannot get past "please verify your email". Looks the account up by email address.
+app.post('/api/admin/confirm-email', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(403).json({ error: 'Admin access required' });
+    const email = String((req.body && req.body.email) || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address' });
+    let userId = null;
+    const { data: prof } = await adminClient.from('profiles').select('id').ilike('email', email).limit(1).maybeSingle();
+    if (prof) userId = prof.id;
+    for (let page = 1; !userId && page <= 20; page++) {      // accounts without a profile row: search the auth users
+      const { data, error } = await adminClient.auth.admin.listUsers({ page, perPage: 1000 });
+      if (error) throw error;
+      const hit = (data.users || []).find((u) => String(u.email || '').toLowerCase() === email);
+      if (hit) userId = hit.id;
+      if (!data.users || data.users.length < 1000) break;
+    }
+    if (!userId) return res.status(404).json({ error: 'No account found with that email' });
+    const { data: got, error: getErr } = await adminClient.auth.admin.getUserById(userId);
+    if (getErr) throw getErr;
+    if (got && got.user && got.user.email_confirmed_at) return res.json({ success: true, already: true, message: 'This email was already verified. The user can log in; if it still fails, check their password or account status.' });
+    const { error } = await adminClient.auth.admin.updateUserById(userId, { email_confirm: true });
+    if (error) throw error;
+    console.log('Admin', admin.email, 'confirmed email for', email);
+    res.json({ success: true, message: 'Email verified. The user can log in now.' });
+  } catch (err) {
+    console.error('Confirm email error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
 // Disapprove agent (admin only) - suspends a previously approved agent's ability to upload listings
 app.post('/api/admin/disapprove-agent', async (req, res) => {
   try {
