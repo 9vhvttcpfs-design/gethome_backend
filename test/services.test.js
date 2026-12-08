@@ -44,6 +44,8 @@ test('illegal jumps are refused (cannot skip payment, cannot reopen a finished j
   assert.ok(!L.canTransition('PROVIDER_ACCEPTED', 'PAYMENT_CONFIRMED'));
   assert.ok(!L.canTransition('COMPLETED', 'IN_PROGRESS'));
   assert.ok(!L.canTransition('SETTLED', 'MATCHING'));
+  assert.ok(L.canTransition('CANCELLED', 'PROVIDER_ACCEPTED') && L.canTransition('CANCELLED', 'MATCHING'), 'unpaid cancelled bookings can be reopened');
+  assert.ok(!L.canTransition('CANCELLED', 'PAYMENT_CONFIRMED') && !L.canTransition('REFUNDED', 'MATCHING'));
   assert.ok(!L.canTransition('REJECTED', 'MATCHING'));
   assert.ok(!L.canTransition('IN_PROGRESS', 'CANCELLED'));
 });

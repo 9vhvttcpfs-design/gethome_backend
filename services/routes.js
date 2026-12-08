@@ -131,6 +131,12 @@ module.exports = function mountRoutes(app, db, core, extra) {
         out.vehicle = v ? { vehicle_type: v.vehicle_type, capacity_kg: v.capacity_kg, plate_number: AFTER_PAY.indexOf(b.status) !== -1 ? v.plate_number : null } : null;
       }
     }
+    // An unpaid booking the customer cancelled can be reopened until its date.
+    out.can_reopen = false;
+    if (b.status === 'CANCELLED' && b.cancelled_by === 'customer' && String(b.scheduled_date).slice(0, 10) >= new Date().toISOString().slice(0, 10)) {
+      const { count } = await db.from('svc_payments').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).in('status', ['paid', 'partially_refunded', 'refunded']);
+      out.can_reopen = !count;
+    }
     if (b.pricing_mode === 'quote' && b.status === 'MATCHING') {
       const { data: qs } = await db.from('svc_booking_quotes').select('id, amount, message, eta, status, provider_id, created_at').eq('booking_id', b.id).eq('status', 'submitted');
       const ids = (qs || []).map(function (q) { return q.provider_id; });
@@ -508,6 +514,43 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (r.error) fail(400, r.error);
     await notifyAdmin(b, 'booking_cancelled', 'Booking cancelled: ' + b.ref, 'Customer cancelled ' + b.ref + '.');
     res.json(r);
+  }));
+  // Customer changed their mind after cancelling: reopen an unpaid booking and carry on to payment.
+  // Allowed when the customer cancelled it themselves, nothing was paid or refunded, and the date has not passed.
+  app.post(base + '/bookings/:id/reopen', writeLimit, wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const b = await ownBooking(user, req.params.id);
+    if (b.status !== 'CANCELLED' || b.cancelled_by !== 'customer') fail(400, 'This booking cannot be reopened');
+    if (String(b.scheduled_date).slice(0, 10) < new Date().toISOString().slice(0, 10)) fail(400, 'The booking date has passed. Please make a new booking.');
+    const { count: paidCount } = await db.from('svc_payments').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).in('status', ['paid', 'partially_refunded', 'refunded']);
+    if (paidCount) fail(400, 'This booking was paid and refunded. Please make a new booking.');
+    const clear = { cancel_reason: null, cancelled_by: null, cancelled_at: null, offer_expires_at: null };
+    // Same provider and price, if they are still verified and free that day.
+    let keep = false;
+    if (b.provider_id && Number(b.agreed_amount) > 0) {
+      const { data: prov } = await db.from('svc_providers').select('id, user_id, status, max_jobs_per_day').eq('id', b.provider_id).maybeSingle();
+      if (prov && prov.status === 'verified') {
+        const { count: jobs } = await db.from('svc_bookings').select('id', { count: 'exact', head: true }).eq('provider_id', prov.id)
+          .eq('scheduled_date', b.scheduled_date).in('status', core.ACTIVE_JOB).neq('id', b.id);
+        keep = (jobs || 0) < (prov.max_jobs_per_day || 1);
+      }
+      if (keep) {
+        const row = await core.transition(b.id, 'CANCELLED', 'PROVIDER_ACCEPTED', 'customer', user.id, clear, 'Customer reopened the booking');
+        if (!row) fail(409, 'This booking just changed. Please refresh.');
+        await core.notify(prov.user_id, 'provider', b.id, 'booking_reopened', 'Booking back on: ' + b.ref,
+          'The customer reopened booking ' + b.ref + ' for ' + String(b.scheduled_date).slice(0, 10) + ' at the same price. You will be notified when they pay.', { ref: b.ref });
+        await notifyAdmin(b, 'booking_reopened', 'Booking reopened: ' + b.ref, 'Customer reopened ' + b.ref + ' with the same provider.');
+        return res.json({ success: true, status: 'PROVIDER_ACCEPTED' });
+      }
+    }
+    // Provider no longer available (or none yet): search again.
+    const row = await core.transition(b.id, 'CANCELLED', 'MATCHING', 'customer', user.id, Object.assign({ provider_id: null, vehicle_id: null, agreed_amount: null, search_round: 0 }, clear), 'Customer reopened the booking');
+    if (!row) fail(409, 'This booking just changed. Please refresh.');
+    await db.from('svc_booking_offers').delete().eq('booking_id', b.id).in('status', ['rejected', 'expired', 'withdrawn']);
+    await notifyAdmin(b, 'booking_reopened', 'Booking reopened: ' + b.ref, 'Customer reopened ' + b.ref + '. Searching for a provider again.');
+    if (b.preferred_provider_id) await core.chosenProviderFailed(row, 'Your booking is open again. The provider you chose before is not available that day.');
+    else { try { await core.dispatch(b.id); } catch (e) { console.error('svc dispatch failed:', e.message); } }
+    res.json({ success: true, status: 'MATCHING' });
   }));
   // Customer did not like the provider that accepted: go back to matching without them.
   app.post(base + '/bookings/:id/decline-provider', writeLimit, wrap(async function (req, res) {
