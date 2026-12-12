@@ -4,7 +4,7 @@ const createAuth = require('../middleware/auth');
 const isUuid = function (s) { return typeof s === 'string' && /^[0-9a-f-]{36}$/i.test(s); };
 const str = function (v, n) { if (v === undefined || v === null) return null; const s = String(v).trim(); return s ? s.slice(0, n || 500) : null; };
 
-module.exports = function mountAdmin(app, db, core) {
+module.exports = function mountAdmin(app, db, core, identity) {
   const auth = createAuth(db);
   const L = core.L;
   const base = '/api/services/admin';
@@ -51,12 +51,27 @@ module.exports = function mountAdmin(app, db, core) {
   }));
 
   // ───────── providers ─────────
+  // Name checks (typed vs Prembly NIMC/CAC name) and admin reviews live in identity.js.
+  const identityChecks = identity.providerChecks;
+  // How many safety reports each user has had made against them (table missing -> zeros).
+  async function reportCounts(userIds) {
+    const out = {};
+    const ids = Array.from(new Set(userIds.filter(Boolean)));
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data } = await db.from('svc_safety_reports').select('reported_user_id, status').in('reported_user_id', ids.slice(i, i + 200));
+      (data || []).forEach(function (r) { const c = out[r.reported_user_id] || (out[r.reported_user_id] = { total: 0, open: 0 }); c.total++; if (r.status === 'open' || r.status === 'reviewing') c.open++; });
+    }
+    return out;
+  }
   app.get(base + '/providers', guard, wrap(async function (req, res) {
-    let q = db.from('svc_providers').select('id, user_id, category_id, business_name, full_name, phone, email, status, status_note, is_online, base_city, rating_avg, rating_count, jobs_completed, created_at, verified_at').order('created_at', { ascending: false }).limit(300);
+    let q = db.from('svc_providers').select('id, user_id, category_id, business_name, full_name, phone, email, status, status_note, is_online, base_city, rating_avg, rating_count, jobs_completed, created_at, verified_at, id_type, id_number, business_reg_no').order('created_at', { ascending: false }).limit(300);
     if (req.query.status) q = q.eq('status', String(req.query.status));
     if (req.query.category) q = q.eq('category_id', String(req.query.category));
     const { data } = await q;
-    res.json(data || []);
+    const rows = data || [];
+    const checks = await identityChecks(rows);
+    const rc = await reportCounts(rows.map(function (p) { return p.user_id; }));
+    res.json(rows.map(function (p) { const c = checks[p.id]; const o = Object.assign({}, p, { identity_check: c, name_match: c.overall, safety_reports: rc[p.user_id] || { total: 0, open: 0 } }); return o; }));
   }));
   app.get(base + '/providers/:id', guard, wrap(async function (req, res) {
     if (!isUuid(req.params.id)) bad(400, 'Invalid id');
@@ -71,6 +86,9 @@ module.exports = function mountAdmin(app, db, core) {
     p.performance = { total_jobs: (perf || []).length, completed: (perf || []).filter(function (x) { return ['COMPLETED', 'SETTLEMENT_PENDING', 'SETTLED'].indexOf(x.status) !== -1; }).length,
       cancelled: (perf || []).filter(function (x) { return x.status === 'CANCELLED'; }).length, disputed: (perf || []).filter(function (x) { return x.status === 'DISPUTED'; }).length };
     p.reviews = reviews || [];
+    p.identity_check = (await identityChecks([p]))[p.id];
+    const { data: sr } = await db.from('svc_safety_reports').select('id, booking_id, category, status, created_at').eq('reported_user_id', p.user_id).order('created_at', { ascending: false }).limit(50);
+    p.safety_reports = { total: (sr || []).length, open: (sr || []).filter(function (r) { return r.status === 'open' || r.status === 'reviewing'; }).length, items: sr || [] };
     res.json(p);
   }));
   app.post(base + '/providers/:id/status', guard, wrap(async function (req, res) {
@@ -83,6 +101,13 @@ module.exports = function mountAdmin(app, db, core) {
       const { data: docs } = await db.from('svc_provider_documents').select('doc_type, status').eq('provider_id', p.id);
       const missing = need.filter(function (t) { return !(docs || []).some(function (d) { return d.doc_type === t && d.status === 'approved'; }); });
       if (missing.length) bad(400, 'Approve these documents first: ' + missing.join(', '));
+    }
+    if (status === 'verified') {
+      const chk = (await identityChecks([p]))[p.id];
+      const why = [];
+      if (chk.id.name_match === 'mismatch') why.push('Provider name "' + p.full_name + '" does not match the NIMC record "' + chk.id.verified_name + '"');
+      if (chk.business && chk.business.name_match === 'mismatch') why.push('Business name "' + p.business_name + '" does not match the CAC record "' + chk.business.verified_name + '"');
+      if (why.length) bad(400, why.join('; ') + '. Request a correction or accept the difference first.');
     }
     const patch = { status: status, status_note: str(req.body.note, 500), updated_at: new Date().toISOString() };
     if (status === 'verified') { patch.verified_at = new Date().toISOString(); patch.verified_by = req.admin.id; }
@@ -183,6 +208,36 @@ module.exports = function mountAdmin(app, db, core) {
   }));
 
   // ───────── disputes + refunds ─────────
+  // ───────── safety reports (conduct concerns raised by customers / providers; the booking itself is not frozen) ─────────
+  app.get(base + '/safety-reports', guard, wrap(async function (req, res) {
+    let q = db.from('svc_safety_reports').select('*, svc_bookings(ref, category_id, status, scheduled_date, city)').order('created_at', { ascending: false }).limit(300);
+    if (req.query.status) q = q.eq('status', String(req.query.status));
+    const { data } = await q;
+    const rows = data || [];
+    const counts = await reportCounts(rows.map(function (r) { return r.reported_user_id; }));
+    const pids = Array.from(new Set(rows.map(function (r) { return r.reported_provider_id; }).filter(Boolean)));
+    const names = {};
+    if (pids.length) { const { data: ps } = await db.from('svc_providers').select('id, business_name, full_name, phone').in('id', pids); (ps || []).forEach(function (p) { names[p.id] = p; }); }
+    const urls = await core.signPaths([].concat.apply([], rows.map(function (r) { return r.photo_paths || []; })), 900);
+    // Open and under-review reports first, then newest.
+    const rank = { open: 0, reviewing: 1, resolved: 2, dismissed: 3 };
+    rows.sort(function (a, b) { return (rank[a.status] - rank[b.status]) || String(b.created_at).localeCompare(String(a.created_at)); });
+    res.json(rows.map(function (r) { const p = names[r.reported_provider_id]; return Object.assign({}, r, { photo_urls: (r.photo_paths || []).map(function (x) { return urls[x]; }).filter(Boolean),
+      reported_name: p ? (p.business_name || p.full_name) : null, reported_phone: p ? p.phone : null, reports_against_this_user: counts[r.reported_user_id] || { total: 0, open: 0 } }); }));
+  }));
+  app.post(base + '/safety-reports/:id/status', guard, wrap(async function (req, res) {
+    if (!isUuid(req.params.id)) bad(400, 'Invalid id');
+    const status = req.body.status;
+    if (['open', 'reviewing', 'resolved', 'dismissed'].indexOf(status) === -1) bad(400, 'Invalid status');
+    const note = str(req.body.note, 1000);
+    if ((status === 'resolved' || status === 'dismissed') && !note) bad(400, 'Add a note saying what was decided');
+    const done = status === 'resolved' || status === 'dismissed';
+    const { data } = await db.from('svc_safety_reports').update({ status: status, admin_note: note, resolved_by: done ? req.admin.id : null, resolved_at: done ? new Date().toISOString() : null }).eq('id', req.params.id).select('id, reporter_id, reporter_role, booking_id').maybeSingle();
+    if (!data) bad(404, 'Report not found');
+    await act(req, 'safety_report_' + status, 'safety_report', data.id, { note: note });
+    if (done) await core.notify(data.reporter_id, data.reporter_role, data.booking_id, 'safety_report_update', 'Update on your safety report', 'The GetHome team has looked at your report. ' + (note || ''), {});
+    res.json({ success: true });
+  }));
   app.get(base + '/disputes', guard, wrap(async function (req, res) {
     let q = db.from('svc_disputes').select('*, svc_bookings(ref, category_id, status, agreed_amount, provider_id)').order('created_at', { ascending: false }).limit(200);
     if (req.query.status) q = q.eq('status', String(req.query.status));

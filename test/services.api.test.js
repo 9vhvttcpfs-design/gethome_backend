@@ -218,3 +218,48 @@ test('nearby radar also lists providers in the same state beyond the search radi
     assert.equal(other.body.count, 0);
   } finally { s.close(); }
 });
+
+test('the provider phone stays hidden until the customer accepts the safety notice; accepting needs the tick box', async () => {
+  const bid = '11111111-1111-1111-1111-111111111111';
+  const booking = { id: bid, customer_id: 'u-cust', provider_id: 'p1', status: 'PAYMENT_CONFIRMED', category_id: 'cleaning', state: 'Lagos', scheduled_date: '2099-01-01', agreed_amount: 10000 };
+  const s = await boot({ users: { custtoken: { id: 'u-cust', email: 'c@x.com' } }, tables: { svc_bookings: booking, svc_providers: { business_name: 'CleanCo', full_name: 'Ada', phone: '2348012345678' } } });
+  try {
+    const v = await call(s.base, 'GET', '/api/services/bookings/' + bid, 'custtoken');
+    assert.equal(v.status, 200);
+    assert.equal(v.body.safety_required, true);
+    assert.equal(v.body.provider.phone, null);
+    const n = await call(s.base, 'GET', '/api/services/safety-notice?role=customer&booking_id=' + bid, 'custtoken');
+    assert.equal(n.status, 200);
+    assert.match(JSON.stringify(n.body), /not liable/);
+    assert.match(JSON.stringify(n.body), /199/);
+    const no = await call(s.base, 'POST', '/api/services/bookings/' + bid + '/safety-ack', 'custtoken', { accepted: false });
+    assert.equal(no.status, 400);
+  } finally { s.close(); }
+});
+
+test('safety reports: anonymous callers are rejected, admin list needs admin, categories are public', async () => {
+  const s = await boot({ users: { custtoken: { id: 'u-cust', email: 'c@x.com' } }, tables: { profiles: { role: 'customer' } } });
+  try {
+    const id = '11111111-1111-1111-1111-111111111111';
+    assert.equal((await call(s.base, 'POST', '/api/services/bookings/' + id + '/safety-report', null, {})).status, 401);
+    assert.equal((await call(s.base, 'POST', '/api/services/jobs/' + id + '/safety-report', null, {})).status, 401);
+    assert.equal((await call(s.base, 'GET', '/api/services/admin/safety-reports', 'custtoken')).status, 401);
+    const c = await call(s.base, 'GET', '/api/services/safety-report/categories');
+    assert.equal(c.status, 200);
+    assert.ok(c.body.categories.some(function (x) { return x.code === 'threat'; }));
+  } finally { s.close(); }
+});
+
+test('a safety report on an unpaid booking is refused and an unknown category is rejected', async () => {
+  const bid = '11111111-1111-1111-1111-111111111111';
+  const s = await boot({ users: { custtoken: { id: 'u-cust', email: 'c@x.com' } }, tables: { svc_bookings: { id: bid, customer_id: 'u-cust', provider_id: 'p1', status: 'PAYMENT_PENDING', scheduled_date: '2099-01-01' } } });
+  try {
+    const r = await call(s.base, 'POST', '/api/services/bookings/' + bid + '/safety-report', 'custtoken', { category: 'threat' });
+    assert.equal(r.status, 400); assert.match(r.body.error, /paid/i);
+  } finally { s.close(); }
+  const paid = await boot({ users: { custtoken: { id: 'u-cust', email: 'c@x.com' } }, tables: { svc_bookings: { id: bid, customer_id: 'u-cust', provider_id: 'p1', status: 'IN_PROGRESS', scheduled_date: new Date().toISOString().slice(0, 10) } } });
+  try {
+    const r = await call(paid.base, 'POST', '/api/services/bookings/' + bid + '/safety-report', 'custtoken', { category: 'nonsense' });
+    assert.equal(r.status, 400); assert.match(r.body.error, /what happened/i);
+  } finally { paid.close(); }
+});

@@ -29,6 +29,7 @@ const fail = function (status, msg) { throw new HttpError(status, msg); };
 
 const REQUIRED_DOCS = { moving: ['id', 'drivers_licence', 'vehicle_papers'], cleaning: ['id'], fumigation: ['id', 'permit'] };
 const DOC_TYPES = ['id', 'drivers_licence', 'vehicle_papers', 'insurance', 'permit', 'business_reg', 'certificate', 'reference', 'other'];
+const safety = require('./safety');
 const AFTER_PAY = ['PAYMENT_CONFIRMED', 'PROVIDER_EN_ROUTE', 'IN_PROGRESS', 'COMPLETED', 'SETTLEMENT_PENDING', 'SETTLED', 'DISPUTED', 'REFUNDED'];
 
 // Things the customer can tick so the provider sees them before accepting. Anything not in these lists is dropped.
@@ -108,6 +109,19 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (b.provider_id !== prov.id) fail(403, 'This job is not assigned to you');
     return { b: b, prov: prov };
   }
+  // Has this side accepted the safety notice for this booking? If the table is missing (migration not run) the gate is off.
+  async function hasSafetyAck(bookingId, role) {
+    const { data, error } = await db.from('svc_safety_acks').select('version').eq('booking_id', bookingId).eq('role', role).maybeSingle();
+    if (error) { if (!/svc_safety_acks/.test(error.message || '')) console.error('safety ack lookup:', error.message); return true; }
+    return !!data;
+  }
+  async function recordSafetyAck(b, role, user, req) {
+    if (req.body.accepted !== true) fail(400, 'Please tick the box to confirm you have read and accepted this.');
+    if (AFTER_PAY.indexOf(b.status) === -1 || b.status === 'REFUNDED') fail(400, 'Contact details are only released after payment.');
+    const up = await db.from('svc_safety_acks').upsert([{ booking_id: b.id, role: role, user_id: user.id, version: safety.VERSION, accepted_at: new Date().toISOString(), ip: String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim().slice(0, 64) || null }], { onConflict: 'booking_id,role' });
+    if (up.error) { console.error('safety ack save:', up.error.message); fail(500, 'Could not save. Please try again.'); }
+    await core.audit(user.id, role, 'safety_ack', 'booking', b.id, { version: safety.VERSION });
+  }
   async function notifyCustomer(b, type, title, msg) { await core.notify(b.customer_id, 'customer', b.id, type, title, msg, { ref: b.ref }); }
   async function notifyAdmin(b, type, title, msg) { await core.notify(null, 'admin', b ? b.id : null, type, title, msg, { ref: b ? b.ref : '' }); }
 
@@ -160,6 +174,8 @@ module.exports = function mountRoutes(app, db, core, extra) {
     out.currency = core.curOf(b);
     const { data: hist } = await db.from('svc_status_history').select('to_status, note, actor_type, created_at').eq('booking_id', b.id).order('id');
     out.history = hist || [];
+    out.safety_required = false;
+    if (b.provider_id && AFTER_PAY.indexOf(b.status) !== -1 && b.status !== 'REFUNDED' && out.provider && !(await hasSafetyAck(b.id, 'customer'))) { out.safety_required = true; out.provider.phone = null; }
     const { data: rv } = await db.from('svc_reviews').select('rating, comment').eq('booking_id', b.id).maybeSingle();
     out.review = rv || null;
     const { data: dp } = await db.from('svc_disputes').select('id, status, reason, resolution_note').eq('booking_id', b.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
@@ -176,7 +192,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (offer) { out.offer = { id: offer.id, status: offer.status, distance_km: offer.distance_km, proposed_amount: offer.proposed_amount, expires_at: offer.expires_at,
       proposed_earnings: offer.proposed_amount ? Math.round(offer.proposed_amount * (1 - s.commission_pct / 100)) : null }; }
     if (b.provider_id === prov.id && b.agreed_amount) out.earnings = Math.round(Number(b.agreed_amount) * (1 - s.commission_pct / 100) * 100) / 100;
-    if (paid) {
+    out.safety_required = false;
+    if (paid && b.status !== 'REFUNDED' && !(await hasSafetyAck(b.id, 'provider'))) out.safety_required = true;
+    if (paid && !out.safety_required) {
       out.address = b.address; out.lat = b.lat; out.lng = b.lng; out.dest_address = b.dest_address; out.dest_lat = b.dest_lat; out.dest_lng = b.dest_lng;
       const { data: cp } = await db.from('profiles').select('full_name, phone').eq('id', b.customer_id).maybeSingle();
       out.customer = { name: b.contact_name || (cp && cp.full_name), phone: b.contact_phone || (cp && cp.phone) };   // contact given on the booking, revealed only now
@@ -506,6 +524,25 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const user = await userFrom(req);
     res.json(await customerView(await ownBooking(user, req.params.id)));
   }));
+  // Safety notice text (country-aware emergency numbers) and acceptance. Contact details stay hidden until the viewer accepts.
+  app.get(base + '/safety-notice', wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const role = req.query.role === 'provider' ? 'provider' : 'customer';
+    const b = role === 'provider' ? (await providerBooking(user, req.query.booking_id, req.query.provider_id)).b : await ownBooking(user, req.query.booking_id);
+    res.json(safety.notice(role, core.curOf(b) === 'GHS' ? 'GH' : 'NG'));
+  }));
+  app.post(base + '/bookings/:id/safety-ack', writeLimit, wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const b = await ownBooking(user, req.params.id);
+    await recordSafetyAck(b, 'customer', user, req);
+    res.json(await customerView(b));
+  }));
+  app.post(base + '/jobs/:id/safety-ack', writeLimit, wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const { b, prov } = await providerBooking(user, req.params.id, req.body.provider_id);
+    await recordSafetyAck(b, 'provider', user, req);
+    res.json(await providerView(b, prov));
+  }));
   app.post(base + '/bookings/:id/cancel', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);
     const b = await ownBooking(user, req.params.id);
@@ -672,6 +709,37 @@ module.exports = function mountRoutes(app, db, core, extra) {
     await notifyAdmin(b, 'dispute_raised', 'Dispute raised: ' + b.ref, role + ' reported: ' + reason);
     return { success: true };
   }
+  // Safety report: tell GetHome about the other party's conduct. Does NOT change the booking status or hold the payout.
+  async function raiseSafetyReport(user, b, role, body) {
+    if (AFTER_PAY.indexOf(b.status) === -1 || b.status === 'REFUNDED') fail(400, 'A safety concern can be reported once the booking is paid. For anything earlier, contact GetHome support.');
+    const last = Math.max(new Date(String(b.scheduled_date).slice(0, 10) + 'T00:00:00Z').getTime() || 0, new Date(b.updated_at || 0).getTime() || 0);
+    if (Date.now() - last > safety.REPORT_WINDOW_DAYS * 86400000) fail(400, 'Safety concerns can be reported up to ' + safety.REPORT_WINDOW_DAYS + ' days after the job. Please contact GetHome support.');
+    const category = pickEnum(body.category, safety.REPORT_CATEGORIES.map(function (c) { return c.code; }));
+    if (!category) fail(400, 'Choose what happened');
+    const details = str(body.details, 3000);
+    if (category === 'other' && !details) fail(400, 'Please describe what happened');
+    const photos = Array.isArray(body.photo_paths) ? body.photo_paths.slice(0, 8) : [];
+    if (!ownsPaths(user, photos)) fail(400, 'Invalid photo');
+    const { count } = await db.from('svc_safety_reports').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).eq('reporter_id', user.id);
+    if ((count || 0) >= 5) fail(429, 'You have already sent several reports for this booking. The GetHome team will contact you.');
+    let reportedUser = b.customer_id, reportedProvider = null;
+    if (role === 'customer') { const { data: p } = await db.from('svc_providers').select('user_id').eq('id', b.provider_id).maybeSingle(); if (!p) fail(400, 'No provider is assigned to this booking'); reportedUser = p.user_id; reportedProvider = b.provider_id; }
+    const ins = await db.from('svc_safety_reports').insert([{ booking_id: b.id, reporter_id: user.id, reporter_role: role, reported_user_id: reportedUser, reported_provider_id: reportedProvider, category: category, details: details, photo_paths: photos }]).select('id').single();
+    if (ins.error) { console.error('safety report insert:', ins.error.message); fail(500, 'Could not send your report. Please try again or contact GetHome support.'); }
+    await core.audit(user.id, role, 'safety_report', 'booking', b.id, { category: category, report_id: ins.data.id });
+    await notifyAdmin(b, 'safety_report', 'SAFETY REPORT: ' + b.ref, 'A ' + role + ' reported a safety concern on booking ' + b.ref + ' (' + category.replace('_', ' ') + '). Review it in Safety reports now.');
+    return { success: true, id: ins.data.id };
+  }
+  app.get(base + '/safety-report/categories', wrap(async function (req, res) { res.json({ window_days: safety.REPORT_WINDOW_DAYS, categories: safety.REPORT_CATEGORIES }); }));
+  app.post(base + '/bookings/:id/safety-report', writeLimit, wrap(async function (req, res) {
+    const user = await userFrom(req);
+    res.status(201).json(await raiseSafetyReport(user, await ownBooking(user, req.params.id), 'customer', req.body));
+  }));
+  app.post(base + '/jobs/:id/safety-report', writeLimit, wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const { b } = await providerBooking(user, req.params.id, req.body.provider_id);
+    res.status(201).json(await raiseSafetyReport(user, b, 'provider', req.body));
+  }));
   app.post(base + '/bookings/:id/dispute', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);
     res.json(await raiseDispute(user, await ownBooking(user, req.params.id), 'customer', req.body));
@@ -878,6 +946,18 @@ module.exports = function mountRoutes(app, db, core, extra) {
     Object.keys(f).forEach(function (k) { if (req.body[k] !== undefined && f[k] !== null) patch[k] = f[k]; });
     ['bank_name', 'bank_code', 'account_number', 'account_name'].forEach(function (k) { if (req.body[k] !== undefined) patch[k] = str(req.body[k], 80); });
     if (patch.account_number && !(core.curOf({ state: patch.base_state || prov.base_state }) === 'GHS' ? /^\d{9,16}$/ : /^\d{10}$/).test(patch.account_number)) fail(400, core.curOf({ state: patch.base_state || prov.base_state }) === 'GHS' ? 'Enter a valid mobile money number or bank account number' : 'Account number must be 10 digits');
+    // Changing the ID number or type must not bypass Prembly: a NIN has to be one that was already verified.
+    if (patch.id_number !== undefined || patch.id_type !== undefined) {
+      const t = patch.id_type || prov.id_type, num = patch.id_number || prov.id_number;
+      if (t === 'NIN') {
+        const nin = String(num || '').replace(/\D/g, '');
+        if (nin.length !== 11) fail(400, 'A NIN is exactly 11 digits');
+        const chk = await db.from('nin_verifications').select('nin').eq('nin', nin).maybeSingle();
+        const missing = chk.error && (chk.error.code === '42P01' || chk.error.code === 'PGRST205' || /nin_verifications/.test(chk.error.message || ''));
+        if (!missing && !(chk.data && chk.data.nin)) fail(400, 'Your NIN has not been verified. Tap "Verify NIN" next to it first.');
+        patch.id_number = nin;
+      }
+    }
     patch.updated_at = new Date().toISOString();
     const ch = cleanChildren(prov.category_id, req.body, s, core.curOf({ state: patch.base_state || prov.base_state || (req.body.areas && req.body.areas[0] && req.body.areas[0].state) }));
     const which = ['services', 'vehicles', 'areas', 'availability', 'routes'].filter(function (k) { return req.body[k] !== undefined; });

@@ -110,6 +110,7 @@ const goals = require('./growth/goals')(app, adminClient, { isAgentSubActive, se
 setInterval(goals.runDaily, 10 * 60 * 1000); // the admin's morning list, when switched on
 // GetHome Services marketplace (moving, cleaning, fumigation). Additive; see services/index.js
 const services = require('./services')(app, adminClient, { sendCustomerEmail, sendAdminEmail });
+const nameMatch = require('./services/nameMatch');
 const customerMail = require('./growth/customerMail')(app, adminClient);
 // Daily, weekly and monthly customer updates: checks every 10 minutes whether one is due (switched on in Admin Tools).
 setInterval(customerMail.runScheduled, 10 * 60 * 1000);
@@ -801,6 +802,8 @@ app.post('/api/admin/approve-agent', async (req, res) => {
     if (profile?.role !== 'admin') return res.status(403).json({ error: 'Admin access required' });
     const { agentId } = req.body;
     if (!agentId) return res.status(400).json({ error: 'agentId required' });
+    const blocked = await services.identity.blockersFor('agent', agentId);
+    if (blocked) return res.status(400).json({ error: blocked });
     const { verificationTier } = req.body;
     const validTiers = ['basic', 'verified', 'premium'];
     const tier = validTiers.includes(verificationTier) ? verificationTier : 'basic';
@@ -7829,17 +7832,49 @@ function verifyAll(){
     return verifyOne(it).then(function(g){if(g)ok++;else{fail++;errs.push((it.full_name||it.email)+': '+it.verify_error);}});});},Promise.resolve())
   .then(function(){$('listMsg').className=fail?'msg err':'msg ok';$('listMsg').textContent='Done: '+ok+' verified, '+fail+' failed'+(errs.length?' - '+errs.join('; '):'');render();});
 }
+var onlyIssues=false;
+function matchTd(v,it){
+  var td=mk('td');td.style.cssText='padding:6px;border-bottom:1px solid #eee;white-space:nowrap';
+  var s={match:['Match','#1b7f3b'],partial:['Partial','#b26a00'],mismatch:['Mismatch','#c62828'],accepted:['Accepted','#1565c0'],unknown:['No data','#888']}[v]||['No data','#888'];
+  var b=mk('span',null,s[0]);b.style.cssText='color:#fff;background:'+s[1]+';border-radius:10px;padding:2px 8px;font-size:12px';td.appendChild(b);
+  if(it&&it.review_status==='correction_requested'){var f=mk('div',null,'Correction requested');f.style.cssText='font-size:11px;color:#b26a00';f.title=it.review_note||'';td.appendChild(f);}
+  return td;
+}
+function reviewTd(it,kind){
+  var td=mk('td');td.style.cssText='padding:6px;border-bottom:1px solid #eee;white-space:nowrap';
+  var bad=it.name_match==='partial'||it.name_match==='mismatch';
+  function send(action,note){
+    return api('/api/identity/admin/review','POST',{subject_type:'agent',subject_id:it.id,kind:kind,action:action,note:note}).then(function(){
+      if(action==='request_correction'){it.review_status='correction_requested';it.review_note=note;}
+      else if(action==='accept'){it._raw=it._raw||it.name_match;it.name_match='accepted';it.review_status='accepted';it.review_note=note;}
+      else{if(it._raw){it.name_match=it._raw;it._raw=null;}it.review_status=null;it.review_note=null;}
+      render();
+    }).catch(function(e){alert(e.message);});
+  }
+  function btn(label,fn){var b=mk('button','sec',label);b.style.marginRight='4px';b.onclick=fn;td.appendChild(b);}
+  if(bad){
+    btn('Request fix',function(){var n=prompt('Tell the user what to correct (they will be notified):');if(n&&n.trim())send('request_correction',n.trim());});
+    btn('Accept',function(){var n=prompt('Reason for accepting this difference:');if(n&&n.trim())send('accept',n.trim());});
+  }
+  if(it.review_status)btn('Clear',function(){send('clear');});
+  return td;
+}
+function issueToggle(bar){
+  var cb=mk('button','sec',onlyIssues?'Show all':'Mismatches / partial only');cb.style.marginLeft='6px';
+  cb.onclick=function(){onlyIssues=!onlyIssues;render();};bar.appendChild(cb);
+}
 function renderNin(){
   var q=$('filter').value.trim().toLowerCase(),list=$('list');list.textContent='';
   var shown=items.filter(function(it){
+    if(onlyIssues&&it.name_match!=='mismatch'&&it.name_match!=='partial')return false;
     return !q||[it.full_name,it.nin_verified_name,it.email,it.phone,it.nin_number,it.nin_verification_ref].join(' ').toLowerCase().indexOf(q)>-1;
   });
   var bar=mk('div');var dl=mk('button',null,'Download CSV ('+items.length+')');dl.onclick=downloadCsv;
   var all=mk('button','sec','Verify all unverified');all.style.marginLeft='6px';all.onclick=verifyAll;
-  bar.appendChild(dl);bar.appendChild(all);bar.appendChild(mk('span','msg',' Showing '+shown.length+' of '+items.length));list.appendChild(bar);
+  bar.appendChild(dl);bar.appendChild(all);issueToggle(bar);bar.appendChild(mk('span','msg',' Showing '+shown.length+' of '+items.length));list.appendChild(bar);
   var wrap=mk('div');wrap.style.overflowX='auto';
   var tbl=mk('table');tbl.style.cssText='border-collapse:collapse;width:100%;font-size:13px;margin-top:10px';
-  var heads=['Action','Verification','Name (profile)','Name (NIMC)','Email','Phone','NIN','DOB','Verified at','Prembly ref','Status'];
+  var heads=['Action','Verification','Name check','Review','Name (profile)','Name (NIMC)','Email','Phone','NIN','DOB','Verified at','Prembly ref','Status'];
   var tr=mk('tr');heads.forEach(function(h){var th=mk('th',null,h);th.style.cssText='text-align:left;padding:6px;border-bottom:2px solid #ddd;white-space:nowrap';tr.appendChild(th);});
   tbl.appendChild(tr);
   shown.forEach(function(it){
@@ -7851,7 +7886,8 @@ function renderNin(){
       act.appendChild(vb);act.appendChild(vm);
     }
     r.appendChild(act);
-    [it.verification,it.full_name,it.nin_verified_name,it.email,it.phone,it.nin_number,it.nin_verified_dob,it.nin_verified_at?String(it.nin_verified_at).replace('T',' ').slice(0,19):'',it.nin_verification_ref,it.status].forEach(function(v){
+    var vtd=mk('td',null,it.verification||'');vtd.style.cssText='padding:6px;border-bottom:1px solid #eee;white-space:nowrap';r.appendChild(vtd);r.appendChild(matchTd(it.name_match,it));r.appendChild(reviewTd(it,'nin'));
+    [it.full_name,it.nin_verified_name,it.email,it.phone,it.nin_number,it.nin_verified_dob,it.nin_verified_at?String(it.nin_verified_at).replace('T',' ').slice(0,19):'',it.nin_verification_ref,it.status].forEach(function(v){
       var td=mk('td',null,v||'');td.style.cssText='padding:6px;border-bottom:1px solid #eee;white-space:nowrap';r.appendChild(td);
     });
     tbl.appendChild(r);
@@ -7862,18 +7898,20 @@ function renderNin(){
 function renderCac(){
   var q=$('filter').value.trim().toLowerCase(),list=$('list');list.textContent='';
   var shown=items.filter(function(it){
+    if(onlyIssues&&it.name_match!=='mismatch'&&it.name_match!=='partial')return false;
     return !q||[it.agency_name,it.full_name,it.cac_verified_name,it.email,it.phone,it.cac_number,it.cac_verification_ref].join(' ').toLowerCase().indexOf(q)>-1;
   });
   var bar=mk('div');var dl=mk('button',null,'Download CSV ('+items.length+')');dl.onclick=downloadCsv;
-  bar.appendChild(dl);bar.appendChild(mk('span','msg',' Showing '+shown.length+' of '+items.length));list.appendChild(bar);
+  bar.appendChild(dl);issueToggle(bar);bar.appendChild(mk('span','msg',' Showing '+shown.length+' of '+items.length));list.appendChild(bar);
   var wrap=mk('div');wrap.style.overflowX='auto';
   var tbl=mk('table');tbl.style.cssText='border-collapse:collapse;width:100%;font-size:13px;margin-top:10px';
-  var heads=['Verification','Agency name','Company name (CAC)','Contact','Email','Phone','RC/BN number','CAC status','Registered','Verified at','Prembly ref','Account status'];
+  var heads=['Verification','Name check','Review','Agency name','Company name (CAC)','Contact','Email','Phone','RC/BN number','CAC status','Registered','Verified at','Prembly ref','Account status'];
   var tr=mk('tr');heads.forEach(function(h){var th=mk('th',null,h);th.style.cssText='text-align:left;padding:6px;border-bottom:2px solid #ddd;white-space:nowrap';tr.appendChild(th);});
   tbl.appendChild(tr);
   shown.forEach(function(it){
     var r=mk('tr');
-    [it.verification,it.agency_name,it.cac_verified_name,it.full_name,it.email,it.phone,it.cac_number,it.cac_verified_status,it.cac_registration_date,it.cac_verified_at?String(it.cac_verified_at).replace('T',' ').slice(0,19):'',it.cac_verification_ref,it.status].forEach(function(v){
+    var vtd=mk('td',null,it.verification||'');vtd.style.cssText='padding:6px;border-bottom:1px solid #eee;white-space:nowrap';r.appendChild(vtd);r.appendChild(matchTd(it.name_match,it));r.appendChild(reviewTd(it,'cac'));
+    [it.agency_name,it.cac_verified_name,it.full_name,it.email,it.phone,it.cac_number,it.cac_verified_status,it.cac_registration_date,it.cac_verified_at?String(it.cac_verified_at).replace('T',' ').slice(0,19):'',it.cac_verification_ref,it.status].forEach(function(v){
       var td=mk('td',null,v||'');td.style.cssText='padding:6px;border-bottom:1px solid #eee;white-space:nowrap';r.appendChild(td);
     });
     tbl.appendChild(r);
@@ -8038,6 +8076,7 @@ app.get('/api/admin/nin-verified-agents', async (req, res) => {
     }
     profs.sort((x, y) => String(y.created_at || '').localeCompare(String(x.created_at || '')));
 
+    const revs = await services.identity.reviewsFor('agent', ids);
     const rows = (profs || []).map(p => {
       const d = details[p.id] || {};
       const isVerified = p.nin_verified === true || !!d.nin_verified_at;
@@ -8047,6 +8086,7 @@ app.get('/api/admin/nin-verified-agents', async (req, res) => {
         verification: isVerified ? 'verified' : (isPending ? 'pending' : 'not verified'),
         full_name: p.full_name || '',
         nin_verified_name: d.nin_verified_name || '',
+        ...services.identity.resolve(nameMatch.person(p.full_name, d.nin_verified_name), revs[p.id + ':nin'], p.full_name, d.nin_verified_name),
         email: p.email || '',
         phone: p.phone || '',
         nin_number: p.nin_number || '',
@@ -8059,7 +8099,7 @@ app.get('/api/admin/nin-verified-agents', async (req, res) => {
     });
 
     if (req.query.format === 'csv') {
-      const cols = ['verification', 'full_name', 'nin_verified_name', 'email', 'phone', 'nin_number', 'nin_verified_dob', 'nin_verified_at', 'nin_verification_ref', 'status', 'registered_at'];
+      const cols = ['verification', 'name_match', 'full_name', 'nin_verified_name', 'email', 'phone', 'nin_number', 'nin_verified_dob', 'nin_verified_at', 'nin_verification_ref', 'status', 'registered_at'];
       const esc = v => {
         let s = String(v == null ? '' : v);
         if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // neutralise spreadsheet formula injection
@@ -8110,6 +8150,7 @@ app.get('/api/admin/cac-verified-agencies', async (req, res) => {
       (a || []).forEach(r => { ag[r.id] = r; });
     }
 
+    const revs = await services.identity.reviewsFor('agent', ids);
     const rows = (profs || []).map(p => {
       const sv = stored[cacKey(p.cac_number)] || null;
       const a = ag[p.id] || {};
@@ -8120,6 +8161,7 @@ app.get('/api/admin/cac-verified-agencies', async (req, res) => {
         agent_type: p.agent_type || '',
         agency_name: p.agency_name || '',
         cac_verified_name: (sv && sv.company_name) || p.cac_verified_name || '',
+        ...services.identity.resolve(nameMatch.company(p.agency_name, (sv && sv.company_name) || p.cac_verified_name), revs[p.id + ':cac'], p.agency_name, (sv && sv.company_name) || p.cac_verified_name),
         full_name: p.full_name || '',
         email: p.email || '',
         phone: p.phone || '',
@@ -8134,7 +8176,7 @@ app.get('/api/admin/cac-verified-agencies', async (req, res) => {
     });
 
     if (req.query.format === 'csv') {
-      const cols = ['verification', 'agent_type', 'agency_name', 'cac_verified_name', 'full_name', 'email', 'phone', 'cac_number', 'cac_verified_status', 'cac_registration_date', 'cac_verified_at', 'cac_verification_ref', 'status', 'registered_at'];
+      const cols = ['verification', 'name_match', 'agent_type', 'agency_name', 'cac_verified_name', 'full_name', 'email', 'phone', 'cac_number', 'cac_verified_status', 'cac_registration_date', 'cac_verified_at', 'cac_verification_ref', 'status', 'registered_at'];
       const esc = v => {
         let t = String(v == null ? '' : v);
         if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
