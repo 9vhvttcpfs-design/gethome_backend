@@ -7844,7 +7844,8 @@ function reviewTd(it,kind){
   var td=mk('td');td.style.cssText='padding:6px;border-bottom:1px solid #eee;white-space:nowrap';
   var bad=it.name_match==='partial'||it.name_match==='mismatch';
   function send(action,note){
-    return api('/api/identity/admin/review','POST',{subject_type:'agent',subject_id:it.id,kind:kind,action:action,note:note}).then(function(){
+    return api('/api/identity/admin/review','POST',{subject_type:'agent',subject_id:it.id,kind:kind,action:action,note:note}).then(function(d){
+      if(action==='use_official'){it[kind==='nin'?'full_name':'agency_name']=d.name;it.name_match=d.name_match;it._raw=null;it.review_status=null;it.review_note=null;render();return;}
       if(action==='request_correction'){it.review_status='correction_requested';it.review_note=note;}
       else if(action==='accept'){it._raw=it._raw||it.name_match;it.name_match='accepted';it.review_status='accepted';it.review_note=note;}
       else{if(it._raw){it.name_match=it._raw;it._raw=null;}it.review_status=null;it.review_note=null;}
@@ -7853,6 +7854,10 @@ function reviewTd(it,kind){
   }
   function btn(label,fn){var b=mk('button','sec',label);b.style.marginRight='4px';b.onclick=fn;td.appendChild(b);}
   if(bad){
+    btn('Use official name',function(){
+      var typed=(kind==='nin'?it.full_name:it.agency_name)||'(empty)',official=kind==='nin'?it.nin_verified_name:it.cac_verified_name;
+      if(confirm('Change "'+typed+'" to "'+official+'"?\\n\\nOnly do this if you are sure this '+(kind==='nin'?'NIN':'RC/BN number')+' belongs to this account. If it may be someone else\\'s, cancel and reject or suspend the account instead.'))send('use_official');
+    });
     btn('Request fix',function(){var n=prompt('Tell the user what to correct (they will be notified):');if(n&&n.trim())send('request_correction',n.trim());});
     btn('Accept',function(){var n=prompt('Reason for accepting this difference:');if(n&&n.trim())send('accept',n.trim());});
   }

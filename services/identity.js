@@ -114,6 +114,13 @@ module.exports = function createIdentity(app, db, core, hooks, auth) {
     return msgs.length ? msgs.join('; ') + '. Request a correction or accept the difference first.' : null;
   }
 
+  // NIMC often returns person names in capitals; company names are kept exactly as registered.
+  function officialName(v, kind) {
+    const n = clean(v, 120).replace(/\s+/g, ' ');
+    if (kind !== 'nin' || n !== n.toUpperCase()) return n;
+    return n.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, function (m, sep, c) { return sep + c.toUpperCase(); });
+  }
+
   // ── resolving one subject/kind ──
   async function subject(type, id, kind) {
     if (TYPES.indexOf(type) === -1 || KINDS.indexOf(kind) === -1 || !isUuid(id)) fail(400, 'Invalid request');
@@ -140,20 +147,39 @@ module.exports = function createIdentity(app, db, core, hooks, auth) {
     if (s.email && hooks.sendCustomerEmail) { try { await hooks.sendCustomerEmail(s.email, title, message + '\n\nGetHome\nhttps://trygethome.online'); } catch (e) { console.error('identity email failed:', e.message); } }
   }
 
-  // ── admin: request a correction / accept a difference / clear ──
+  // Write a corrected name onto the account (and the agents mirror copy).
+  async function saveName(s, name) {
+    if (s.type === 'provider') return db.from('svc_providers').update(s.kind === 'nin' ? { full_name: name, updated_at: new Date().toISOString() } : { business_name: name, updated_at: new Date().toISOString() }).eq('id', s.id);
+    const patch = s.kind === 'nin' ? { full_name: name } : { agency_name: name };
+    const r = await db.from('profiles').update(patch).eq('id', s.id);
+    if (!r.error) await db.from('agents').update(patch).eq('id', s.id);   // mirror copy; ignored if the column is not there
+    return r;
+  }
+
+  // ── admin: request a correction / use the official name / accept a difference / clear ──
   app.post('/api/identity/admin/review', auth.requireAdmin, wrap(async function (req, res) {
     const b = req.body || {};
     const s = await subject(b.subject_type, b.subject_id, b.kind);
     const action = b.action, note = clean(b.note, 500);
     const where = { subject_type: s.type, subject_id: s.id, kind: s.kind };
     if (action === 'clear') { await db.from('identity_reviews').delete().match(where); return res.json({ success: true }); }
+    // The name comes only from the stored Prembly record, never from the request, so an admin cannot type in a different identity.
+    if (action === 'use_official') {
+      if (!s.verifiedName) fail(400, 'There is no Prembly record to copy the name from yet');
+      const name = officialName(s.verifiedName, s.kind);
+      if ((await saveName(s, name)).error) fail(500, 'Could not save');
+      await db.from('identity_reviews').delete().match(where);
+      console.log('identity: admin ' + req.admin.id + ' changed ' + s.type + ' ' + s.id + ' ' + s.kind + ' name from "' + (s.userName || '') + '" to "' + name + '"');
+      await tell(s, 'Your ' + s.kindLabel + ' was updated', 'GetHome changed your ' + s.kindLabel + ' from "' + (s.userName || '') + '" to "' + name + '" to match your official record. If this record is not yours, contact us.');
+      return res.json({ success: true, name: name, name_match: s.kind === 'nin' ? nameMatch.person(name, s.verifiedName) : nameMatch.company(name, s.verifiedName) });
+    }
     if (['request_correction', 'accept'].indexOf(action) === -1) fail(400, 'Unknown action');
     if (!note) fail(400, action === 'accept' ? 'Give a reason for accepting this difference' : 'Tell the user what to correct');
     if (!s.verifiedName) fail(400, 'There is no Prembly record to compare against yet');
     const row = Object.assign({}, where, { status: action === 'accept' ? 'accepted' : 'correction_requested', note: note, snapshot: nameMatch.snap(s.userName, s.verifiedName), reviewed_by: req.admin.id, updated_at: new Date().toISOString() });
     const up = await db.from('identity_reviews').upsert([row], { onConflict: 'subject_type,subject_id,kind' });
     if (up.error) { console.error('identity_reviews upsert:', up.error.message); fail(500, 'Could not save. Has migrations/2026_12_identity_reviews.sql been run?'); }
-    if (action === 'request_correction') await tell(s, 'Please correct your ' + s.kindLabel, 'Your ' + s.kindLabel + ' "' + (s.userName || '') + '" does not match your official record "' + s.verifiedName + '". ' + note + '\nOpen your account and update it so we can finish verifying you.');
+    if (action === 'request_correction') await tell(s, 'Please correct your ' + s.kindLabel, 'Your ' + s.kindLabel + ' "' + (s.userName || '') + '" does not match your official record "' + s.verifiedName + '". ' + note + '\nLog in with your email and password to update it so we can finish verifying you. You can do this even while your account is waiting for approval.');
     res.json({ success: true, status: row.status });
   }));
 
@@ -206,12 +232,10 @@ module.exports = function createIdentity(app, db, core, hooks, auth) {
     const s = await ownedSubject(user, b);
     const name = clean(b.name, 120);
     if (!name || name.length < 2) fail(400, 'Enter the name exactly as it appears on your official record');
-    let r;
-    if (s.type === 'provider') r = await db.from('svc_providers').update(s.kind === 'nin' ? { full_name: name, updated_at: new Date().toISOString() } : { business_name: name, updated_at: new Date().toISOString() }).eq('id', s.id);
-    else {
-      r = await db.from('profiles').update(s.kind === 'nin' ? { full_name: name } : { agency_name: name }).eq('id', s.id);
-      await db.from('agents').update(s.kind === 'nin' ? { full_name: name } : { agency_name: name }).eq('id', s.id);   // mirror copy; ignored if the column is not there
-    }
+    // Users can only set a name that matches the official record; anything else would be a false identity.
+    if (!s.verifiedName) fail(400, 'There is no official record to check this name against yet');
+    if ((s.kind === 'nin' ? nameMatch.person : nameMatch.company)(name, s.verifiedName) !== 'match') fail(400, 'That name does not match your official record "' + s.verifiedName + '"');
+    const r = await saveName(s, name);
     if (r.error) fail(500, 'Could not save');
     await pingAdmin(s, s.kindLabel + ' updated from "' + (s.userName || '') + '" to "' + name + '" (' + s.type + ' ' + s.id + '). Official record: "' + (s.verifiedName || '') + '".');
     res.json({ success: true, name_match: s.kind === 'nin' ? nameMatch.person(name, s.verifiedName) : nameMatch.company(name, s.verifiedName) });
