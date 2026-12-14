@@ -16013,7 +16013,7 @@ app.post('/api/admin/properties/:id/remove', async (req, res) => {
         recipient_id: prop.created_by,
         type: 'listing_removed',
         title: 'Your Listing Has Been Removed',
-        message: 'Your property listing "' + (prop.title || 'Property') + '" has been removed for violating GetHome community guidelines. Reason: ' + reason + '. Contact support@trygethome.online if you believe this is an error.',
+        message: 'Your property listing "' + (prop.title || 'Property') + '" has been removed for violating GetHome community guidelines. Reason: ' + reason + '. Contact gethome.realest@gmail.com if you believe this is an error.',
         is_read: false,
       }]);
       if (agentNotifErr) console.error('Listing removed notification failed:', agentNotifErr.message);
