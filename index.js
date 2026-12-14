@@ -1039,6 +1039,30 @@ async function computeSaleCommission(property) {
     isStaffSale: true, staff: staff, commission: gethomeShare, agentShare: agentShare, gethomeShare: gethomeShare, pct: pct, fee: fee,
   };
 }
+// GetHome's own staff agents (added by admin, listing under GetHome's CAC and name) always show the GetHome logo.
+const GETHOME_LOGO_URL = 'https://trygethome.online/logo.png';
+async function syncGethomeStaffPhotos() {
+  try {
+    const agency = await getGethomeAgencyProfile();
+    if (agency && agency.agency_name) {
+      const { data: wrong } = await adminClient.from('profiles').select('id').eq('is_gethome_staff', true).neq('agency_name', agency.agency_name);
+      const wrongIds = (wrong || []).map(function(a) { return a.id; });
+      if (wrongIds.length) {
+        await adminClient.from('profiles').update({ agency_name: agency.agency_name }).in('id', wrongIds);
+        await adminClient.from('agents').update({ agency_name: agency.agency_name }).in('id', wrongIds);
+      }
+    }
+    const { data: staff, error } = await adminClient.from('profiles').select('id, profile_photo_url').eq('is_gethome_staff', true);
+    if (error) throw error;
+    const ids = (staff || []).filter(function(a) { return a.profile_photo_url !== GETHOME_LOGO_URL; }).map(function(a) { return a.id; });
+    if (!ids.length) return;
+    await adminClient.from('profiles').update({ profile_photo_url: GETHOME_LOGO_URL }).in('id', ids);
+    await adminClient.from('agents').update({ profile_photo_url: GETHOME_LOGO_URL }).in('id', ids);
+    console.log('GetHome logo set on', ids.length, 'staff agent(s)');
+  } catch (e) { console.error('GetHome staff photo sync:', e.message); }
+}
+setTimeout(syncGethomeStaffPhotos, 15 * 1000);          // staff added before this existed
+setInterval(syncGethomeStaffPhotos, 60 * 60 * 1000);
 async function getGethomeAgencyProfile() {
   var id = null;
   try {
@@ -1299,6 +1323,7 @@ app.post('/api/admin/gethome-agents', async (req, res) => {
       cac_verified_name: agency.cac_verified_name || null,
       office_address: agency.office_address || null,
       city: agency.city || null,
+      profile_photo_url: GETHOME_LOGO_URL,
       is_unlimited: true,
       unlimited_listings: true,
       unlimited_expires_at: null,
@@ -1306,7 +1331,7 @@ app.post('/api/admin/gethome-agents', async (req, res) => {
     };
     const { error: upErr } = await adminClient.from('profiles').update(staffFields).eq('id', id);
     if (upErr) throw new Error(upErr.message);
-    await adminClient.from('agents').update({ status: 'approved', agent_type: 'agency', agency_name: agency.agency_name, unlimited_listings: true }).eq('id', id);
+    await adminClient.from('agents').update({ status: 'approved', agent_type: 'agency', agency_name: agency.agency_name, unlimited_listings: true, profile_photo_url: GETHOME_LOGO_URL }).eq('id', id);
 
     setImmediate(async function() {
       try {

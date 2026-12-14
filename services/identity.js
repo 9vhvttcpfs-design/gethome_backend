@@ -193,8 +193,9 @@ module.exports = function createIdentity(app, db, core, hooks, auth) {
   }
   async function ownSubjects(user) {
     const out = [];
-    const { data: prof } = await db.from('profiles').select('id, role').eq('id', user.id).maybeSingle();
-    if (prof && ['agent', 'agency'].indexOf(prof.role) !== -1) out.push({ type: 'agent', id: user.id });
+    const { data: prof } = await db.from('profiles').select('id, role, is_gethome_staff').eq('id', user.id).maybeSingle();
+    // GetHome staff agents carry GetHome's own name and CAC: there is nothing for them to edit or correct.
+    if (prof && prof.is_gethome_staff !== true && ['agent', 'agency'].indexOf(prof.role) !== -1) out.push({ type: 'agent', id: user.id });
     const { data: provs } = await db.from('svc_providers').select('id, category_id').eq('user_id', user.id);
     (provs || []).forEach(function (p) { out.push({ type: 'provider', id: p.id, category: p.category_id }); });
     return out;
@@ -219,6 +220,10 @@ module.exports = function createIdentity(app, db, core, hooks, auth) {
   async function ownedSubject(user, b) {
     const s = await subject(b.subject_type, b.subject_id, b.kind);
     if (s.userId !== user.id) fail(403, 'This is not your account');
+    if (s.type === 'agent') {
+      const { data: p } = await db.from('profiles').select('is_gethome_staff').eq('id', s.id).maybeSingle();
+      if (p && p.is_gethome_staff === true) fail(403, 'GetHome agent names are managed by GetHome admin');
+    }
     return s;
   }
   async function pingAdmin(s, what) {
