@@ -5,6 +5,12 @@ module.exports = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>GetHome Callers</title>
+<meta name="theme-color" content="#0a2240">
+<link rel="icon" type="image/png" href="https://trygethome.online/icon-192.png">
+<link rel="apple-touch-icon" href="https://trygethome.online/apple-touch-icon.png">
+<link rel="manifest" href="/caller.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="GH Callers">
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f6f9;color:#0f172a}

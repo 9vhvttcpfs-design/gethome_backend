@@ -261,6 +261,13 @@ module.exports = function mountCallers(app, db) {
 
   app.use('/api/growth', admin);
   app.use('/api/caller', caller);
+  app.get('/caller.webmanifest', (req, res) => {
+    res.type('application/manifest+json').send(JSON.stringify({
+      name: 'GetHome Callers', short_name: 'GH Callers', start_url: '/caller', scope: '/caller', display: 'standalone',
+      background_color: '#ffffff', theme_color: '#0a2240',
+      icons: [192, 512].map((s) => ({ src: 'https://trygethome.online/icon-' + s + '.png', sizes: s + 'x' + s, type: 'image/png' })),
+    }));
+  });
   app.get('/caller', (req, res) => { res.set('Cache-Control', 'no-store'); res.type('html').send(portalHtml); });
 
   // Numbers are shared automatically: every 30 minutes, top every active caller up to their quota.
