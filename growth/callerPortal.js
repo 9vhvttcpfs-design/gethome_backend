@@ -54,7 +54,7 @@ a.call{display:inline-block;background:#16a34a;color:#fff;text-decoration:none;b
       <div class="bar" id="pbar"><div id="pfill" style="width:0"></div></div>
       <div class="sub">Your daily target resets at midnight (Lagos time). New numbers arrive automatically as you finish calls.</div>
     </div>
-    <div class="rule"><strong>Keep every call under 1 minute.</strong> Introduce GetHome, ask your question, note the answer and end the call. Calls longer than 1 minute are flagged to the admin.</div>
+    <div class="rule"><strong>Keep every call under 1 minute.</strong> Introduce GetHome, ask your question, note the answer and end the call. Calls longer than 1 minute are flagged to the admin.<br><strong>Call every number within 2 days.</strong> Numbers not called after 2 days are taken back and given to another caller.</div>
     <div id="list"></div>
     <div id="amsg" class="msg"></div>
   </div>
