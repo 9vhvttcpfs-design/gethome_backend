@@ -6769,20 +6769,39 @@ var token = null, mode = 'SA', items = [];
 // iPhone ignores the page setting for pinching, so the gesture is stopped here.
 document.addEventListener('gesturestart',function(e){e.preventDefault();},{passive:false});
 function $(id){return document.getElementById(id);}
-function api(path, method, body){
-  return fetch(path,{method:method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:body?JSON.stringify(body):undefined})
-    .then(function(r){return r.json().catch(function(){return {};}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j;});});
+// Stay signed in: the refresh token is kept in this browser until Sign out; the short-lived access token is renewed from it.
+var RT_KEY='gh_admin_refresh',refreshing=null;
+function showLogin(){token=null;items=[];closeMenus();$('app').style.display='none';$('logout').style.display='none';$('login').style.display='block';}
+function enterApp(){$('login').style.display='none';$('app').style.display='block';$('logout').style.display='';markNav();load();}
+function renewToken(){
+  var rt=localStorage.getItem(RT_KEY);
+  if(!rt)return Promise.reject(new Error('Please sign in'));
+  if(!refreshing){
+    refreshing=fetch('/api/admin-tools/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({refresh_token:rt})})
+      .then(function(r){return r.json().catch(function(){return {};}).then(function(j){
+        if(!r.ok){if(r.status===401||r.status===403){localStorage.removeItem(RT_KEY);}throw new Error(j.error||'Session ended');}
+        token=j.token;localStorage.setItem(RT_KEY,j.refresh_token);return j;});})
+      .then(function(v){refreshing=null;return v;},function(e){refreshing=null;throw e;});
+  }
+  return refreshing;
 }
+function api(path, method, body, retried){
+  return fetch(path,{method:method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:body?JSON.stringify(body):undefined})
+    .then(function(r){
+      if(r.status===401&&!retried&&localStorage.getItem(RT_KEY)){return renewToken().then(function(){return api(path,method,body,true);},function(){showLogin();throw new Error('Please sign in again');});}
+      return r.json().catch(function(){return {};}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j;});});
+}
+setInterval(function(){if(token&&localStorage.getItem(RT_KEY))renewToken().catch(function(){});},40*60*1000);
 $('loginBtn').onclick = function(){
   $('loginMsg').textContent='';
-  fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('pw').value})})
+  fetch('/api/admin-tools/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('pw').value})})
     .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'Login failed');return j;});})
     .then(function(j){
       if(!j.user||j.user.role!=='admin')throw new Error('Not an admin account');
-      token=j.token;$('pw').value='';$('login').style.display='none';$('app').style.display='block';$('logout').style.display='';markNav();load();
+      token=j.token;localStorage.setItem(RT_KEY,j.refresh_token);$('pw').value='';enterApp();
     }).catch(function(e){$('loginMsg').textContent=e.message;});
 };
-$('logout').onclick=function(){token=null;items=[];closeMenus();$('app').style.display='none';$('logout').style.display='none';$('login').style.display='block';};
+$('logout').onclick=function(){localStorage.removeItem(RT_KEY);showLogin();};
 // Dropdown menus. The group holding the open section is highlighted.
 var groups=Array.prototype.slice.call(document.querySelectorAll('nav .group'));
 function closeMenus(){groups.forEach(function(g){g.classList.remove('open');g.firstElementChild.setAttribute('aria-expanded','false');});}
@@ -8047,6 +8066,7 @@ function render(){
   });
   if(!list.children.length)list.textContent='No matches';
 }
+if(localStorage.getItem(RT_KEY)){renewToken().then(enterApp,function(){showLogin();});}
 </script></div></body></html>`;
 // Gives the home screen shortcut the GetHome logo and its own name.
 app.get('/admin-tools.webmanifest', function(req, res) {
@@ -8055,6 +8075,34 @@ app.get('/admin-tools.webmanifest', function(req, res) {
     background_color: '#ffffff', theme_color: '#0a2240',
     icons: [192, 512].map(function(s) { return { src: 'https://trygethome.online/icon-' + s + '.png', sizes: s + 'x' + s, type: 'image/png' }; }),
   }));
+});
+// Admin Tools sign-in that can stay signed in: returns a refresh token (only to confirmed admins) so the page can renew itself until Sign out.
+const adminToolsAuthLimiter = require('./middleware/security').limiter(15 * 60 * 1000, 40, 'Too many attempts. Please wait a few minutes and try again.');
+function freshAuthClient() {
+  return createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY, { auth: { autoRefreshToken: false, persistSession: false } });
+}
+async function adminSessionReply(res, session, user) {
+  const { data: profile } = await adminClient.from('profiles').select('role').eq('id', user.id).maybeSingle();
+  if (!profile || profile.role !== 'admin') return res.status(403).json({ error: 'Not an admin account' });
+  return res.json({ user: { id: user.id, email: user.email, role: 'admin' }, token: session.access_token, refresh_token: session.refresh_token });
+}
+app.post('/api/admin-tools/login', adminToolsAuthLimiter, async function(req, res) {
+  try {
+    const email = req.body && req.body.email, password = req.body && req.body.password;
+    if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
+    const { data, error } = await freshAuthClient().auth.signInWithPassword({ email, password });
+    if (error || !data || !data.session) return res.status(401).json({ error: 'Invalid email or password.' });
+    return adminSessionReply(res, data.session, data.user);
+  } catch (e) { res.status(500).json({ error: 'Sign-in failed' }); }
+});
+app.post('/api/admin-tools/refresh', adminToolsAuthLimiter, async function(req, res) {
+  try {
+    const rt = req.body && req.body.refresh_token;
+    if (typeof rt !== 'string' || !rt) return res.status(401).json({ error: 'Please sign in' });
+    const { data, error } = await freshAuthClient().auth.refreshSession({ refresh_token: rt });
+    if (error || !data || !data.session) return res.status(401).json({ error: 'Session ended. Please sign in again.' });
+    return adminSessionReply(res, data.session, data.user);
+  } catch (e) { res.status(500).json({ error: 'Could not renew the session' }); }
 });
 app.get('/admin-tools', function(req, res) {
   res.set('Cache-Control', 'no-store');

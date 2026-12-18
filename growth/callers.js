@@ -13,7 +13,7 @@ const portalHtml = require('./callerPortal');
 const OUTCOMES = ['answered_interested', 'answered_not_interested', 'callback', 'no_answer', 'busy', 'voicemail', 'wrong_number', 'do_not_call'];
 const STAGE_ORDER = ['new', 'qualified', 'permission_obtained', 'campaign_ready', 'contacted', 'interested', 'applied', 'approved', 'subscribed', 'lost'];
 const BUCKET = 'call-recordings';
-const SESSION_HOURS = 12;
+const SESSION_DAYS = 3650; // stay signed in until they sign out (or the admin deactivates / resets their password)
 
 const clip = (v, n) => { if (v == null) return null; const s = String(v).trim(); return s ? s.slice(0, n || 200) : null; };
 const isUuid = (s) => typeof s === 'string' && /^[0-9a-f-]{36}$/i.test(s);
@@ -162,7 +162,7 @@ module.exports = function mountCallers(app, db) {
       if (!ok) return res.status(401).json({ error: 'Wrong email or password' });
       const token = crypto.randomBytes(32).toString('hex');
       await db.from('gx_caller_sessions').delete().lt('expires_at', new Date().toISOString());
-      await db.from('gx_caller_sessions').insert([{ token_hash: sha(token), caller_id: c.id, expires_at: new Date(Date.now() + SESSION_HOURS * 3600000).toISOString() }]);
+      await db.from('gx_caller_sessions').insert([{ token_hash: sha(token), caller_id: c.id, expires_at: new Date(Date.now() + SESSION_DAYS * 86400000).toISOString() }]);
       await db.from('gx_callers').update({ last_login_at: new Date().toISOString() }).eq('id', c.id);
       res.json({ token, caller: publicCaller(c) });
     } catch (e) { console.error('caller login:', e.message); res.status(500).json({ error: 'Sign-in failed' }); }
