@@ -1154,6 +1154,34 @@ https://trygethome.online`
     res.status(500).json({ error: err.message });
   }
 });
+// POST /api/properties/:id/mark-booked and /unmark-booked - the agent who listed a shortlet (or an admin) flags it
+// as booked so customers see "Booked", and clears it again. GET /api/properties returns is_booked / booked_at.
+async function setShortletBooked(req, res, booked) {
+  try {
+    const token = (req.headers.authorization || '').replace('Bearer ', '').trim();
+    if (!token) return res.status(401).json({ error: 'Authentication required' });
+    const { data: userData, error: authError } = await adminClient.auth.getUser(token);
+    const user = userData?.user;
+    if (authError || !user) return res.status(401).json({ error: 'Session expired. Please log in again.' });
+    const { data: property } = await adminClient.from('properties').select('id, created_by, purpose, is_sold, is_deleted, is_booked').eq('id', req.params.id).maybeSingle();
+    if (!property || property.is_deleted) return res.status(404).json({ error: 'Property not found' });
+    const { data: caller } = await adminClient.from('profiles').select('role').eq('id', user.id).maybeSingle();
+    if (property.created_by !== user.id && caller?.role !== 'admin') return res.status(403).json({ error: 'You can only change your own listings' });
+    if (property.purpose !== 'shortlet') return res.status(400).json({ error: 'Only shortlet listings can be marked booked' });
+    if (property.is_sold) return res.status(400).json({ error: 'This listing is already closed' });
+    if (!!property.is_booked === booked) return res.json({ success: true, is_booked: booked, unchanged: true });
+    const { data: updated, error } = await adminClient.from('properties')
+      .update({ is_booked: booked, booked_at: booked ? new Date().toISOString() : null })
+      .eq('id', req.params.id).select().single();
+    if (error) throw error;
+    res.json({ success: true, is_booked: updated.is_booked, booked_at: updated.booked_at, property: updated });
+  } catch (err) {
+    console.error('Shortlet booked toggle error:', err.message);
+    res.status(500).json({ error: 'Could not update this listing' });
+  }
+}
+app.post('/api/properties/:id/mark-booked', function(req, res) { return setShortletBooked(req, res, true); });
+app.post('/api/properties/:id/unmark-booked', function(req, res) { return setShortletBooked(req, res, false); });
 // POST /api/properties/:id/mark-sold - listing owner (or admin) marks their own listing sold
 app.post('/api/properties/:id/mark-sold', async (req, res) => {
   try {
@@ -16266,8 +16294,9 @@ async function aiSearchProperties(filters) {
       if (mp > 0) query = query.or('rent.lte.' + mp + ',price.lte.' + mp);
     }
 
-    const { data: properties, error: searchErr } = await query;
+    const { data: foundRows, error: searchErr } = await query;
     if (searchErr) console.error('AI property search query error:', searchErr.message);
+    const properties = (foundRows || []).filter(function(p) { return !p.is_booked; }); // booked shortlets are not suggested
 
     // If no exact match try relaxed search
     if (!properties || properties.length === 0) {
@@ -16280,7 +16309,7 @@ async function aiSearchProperties(filters) {
       if (filters.location) relaxedQuery = relaxedQuery.ilike('location', '%' + filters.location + '%');
       const { data: relaxed, error: relaxedErr } = await relaxedQuery;
       if (relaxedErr) console.error('AI relaxed property search error:', relaxedErr.message);
-      return { properties: await aiEnrichProperties(relaxed || []), isAlternative: true };
+      return { properties: await aiEnrichProperties((relaxed || []).filter(function(p) { return !p.is_booked; })), isAlternative: true };
     }
 
     return { properties: await aiEnrichProperties(properties), isAlternative: false };
