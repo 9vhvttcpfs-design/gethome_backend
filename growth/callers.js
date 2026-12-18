@@ -265,8 +265,26 @@ module.exports = function mountCallers(app, db) {
     res.type('application/manifest+json').send(JSON.stringify({
       name: 'GetHome Callers', short_name: 'GH Callers', start_url: '/caller', scope: '/caller', display: 'standalone',
       background_color: '#ffffff', theme_color: '#0a2240',
-      icons: [192, 512].map((s) => ({ src: 'https://trygethome.online/icon-' + s + '.png', sizes: s + 'x' + s, type: 'image/png' })),
+      icons: [192, 512].map((s) => ({ src: '/caller-icon.png', sizes: s + 'x' + s, type: 'image/png', purpose: 'any' })),
     }));
+  });
+  // The logo is served from this site (phones drop home-screen icons that live on another domain).
+  // It is fetched once from the GetHome website and kept in memory.
+  let iconCache = null;
+  async function getIcon() {
+    if (iconCache && Date.now() - iconCache.at < 6 * 3600 * 1000) return iconCache;
+    for (const u of ['https://trygethome.online/icon-512.png', 'https://trygethome.online/apple-touch-icon.png', 'https://trygethome.online/icon-192.png', 'https://trygethome.online/logo.png']) {
+      try {
+        const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+        if (r.ok && /image\/png/.test(r.headers.get('content-type') || '')) { iconCache = { buf: Buffer.from(await r.arrayBuffer()), at: Date.now() }; return iconCache; }
+      } catch (e) { /* try the next one */ }
+    }
+    return iconCache;
+  }
+  app.get('/caller-icon.png', async (req, res) => {
+    const icon = await getIcon();
+    if (!icon) return res.status(404).end();
+    res.set('Cache-Control', 'public, max-age=86400').type('image/png').send(icon.buf);
   });
   app.get('/caller', (req, res) => { res.set('Cache-Control', 'no-store'); res.type('html').send(portalHtml); });
 

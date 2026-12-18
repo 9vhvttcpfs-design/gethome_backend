@@ -6,8 +6,8 @@ module.exports = `<!DOCTYPE html>
 <meta name="robots" content="noindex">
 <title>GetHome Callers</title>
 <meta name="theme-color" content="#0a2240">
-<link rel="icon" type="image/png" href="https://trygethome.online/icon-192.png">
-<link rel="apple-touch-icon" href="https://trygethome.online/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/caller-icon.png">
+<link rel="apple-touch-icon" href="/caller-icon.png">
 <link rel="manifest" href="/caller.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="GH Callers">
@@ -33,6 +33,8 @@ a.call{display:inline-block;background:#16a34a;color:#fff;text-decoration:none;b
 .phone{font-size:20px;font-weight:700;letter-spacing:.5px;margin:6px 0}
 .name{font-weight:700}
 .sub{font-size:13px;color:#64748b}
+.logo{width:44px;height:44px;border-radius:10px;object-fit:contain;background:#fff}
+.who{display:flex;align-items:center;gap:10px}
 .rule{background:#fff7ed;border:1px solid #fdba74;color:#9a3412;border-radius:10px;padding:10px 12px;font-size:14px;margin:12px 0}
 .kind{display:inline-block;font-size:12px;font-weight:700;border-radius:6px;padding:2px 8px;margin-bottom:6px;color:#fff;background:#475569}
 .kind.agent{background:#0a2240}.kind.mover{background:#c2410c}.kind.cleaner{background:#0e7490}.kind.fumigator{background:#7c3aed}
@@ -40,6 +42,7 @@ a.call{display:inline-block;background:#16a34a;color:#fff;text-decoration:none;b
 </style></head><body>
 <div class="wrap">
   <div id="login" class="card">
+    <img class="logo" src="/caller-icon.png" alt="GetHome" onerror="this.style.display='none'">
     <h1>GetHome Callers</h1>
     <p class="sub">Sign in with the email and password the admin gave you.</p>
     <label for="em">Email</label><input id="em" type="email" autocomplete="username">
@@ -48,7 +51,7 @@ a.call{display:inline-block;background:#16a34a;color:#fff;text-decoration:none;b
     <div id="lmsg" class="msg err"></div>
   </div>
   <div id="app" style="display:none">
-    <div class="top"><h1 id="hi"></h1><button class="sec" id="out">Sign out</button></div>
+    <div class="top"><div class="who"><img class="logo" src="/caller-icon.png" alt="GetHome" onerror="this.style.display='none'"><h1 id="hi"></h1></div><button class="sec" id="out">Sign out</button></div>
     <div class="card">
       <div class="top"><strong id="ptxt"></strong><span id="pbadge"></span></div>
       <div class="bar" id="pbar"><div id="pfill" style="width:0"></div></div>
