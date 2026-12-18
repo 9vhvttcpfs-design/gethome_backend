@@ -263,3 +263,20 @@ test('a safety report on an unpaid booking is refused and an unknown category is
     assert.equal(r.status, 400); assert.match(r.body.error, /what happened/i);
   } finally { paid.close(); }
 });
+
+test('interior decor, security and solar are quotation-only: no instant price, no provider comparison', async () => {
+  const s = await boot({ users: { ctok: { id: 'u1', email: 'a@b.com' } }, tables: { app_settings: [] } });
+  try {
+    for (const category of ['interior_decor', 'security_systems', 'solar']) {
+      let r = await call(s.base, 'POST', '/api/services/estimate', 'ctok', { category: category, state: 'FCT' });
+      assert.equal(r.status, 200, category);
+      assert.equal(r.body.quote_only, true);
+      assert.equal(r.body.low, null);
+      r = await call(s.base, 'POST', '/api/services/options', 'ctok', { category: category, subcategory_code: 'x', city: 'Abuja' });
+      assert.equal(r.status, 400, category);
+      assert.match(r.body.error, /quotation/i);
+    }
+    const bad = await call(s.base, 'POST', '/api/services/estimate', 'ctok', { category: 'not_a_service' });
+    assert.equal(bad.status, 400);
+  } finally { s.close(); }
+});

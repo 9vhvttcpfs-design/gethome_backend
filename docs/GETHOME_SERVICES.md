@@ -105,3 +105,20 @@ and API access-control tests with a stub database.
 
 ## Readiness check (read-only)
 On staging, with the real environment variables set, run `node scripts/services-check.js`. It only reads: it confirms the tables and new columns exist, the seed data and settings are present, the `service-files` bucket exists and is private, the bookings-to-providers embed still works, and Flutterwave accepts the key (and says whether it is a TEST or LIVE key). It creates and charges nothing. A real payment, refund and payout still need to be tested by hand with Flutterwave TEST keys.
+
+## v4: quotation-only services (interior decor, security systems, solar)
+
+**Run order:** ... `..._services_v3.sql`, then `migrations/2026_12_gethome_services_v4_quote_categories.sql`.
+
+- Three new categories: `interior_decor` (decor, finishing, soft furnishing, furniture styling, office interiors), `security_systems`
+  (CCTV, alarms, electric fence, access control, gate automation, smart locks, repairs) and `solar` (home/commercial solar, battery and
+  inverter upgrades, solar water pumps, design, maintenance).
+- They are **quotation-only**: no instant price and no provider price comparison. `/estimate` returns `quote_only: true` with no range,
+  `/options` refuses, and every booking in these categories is created with `pricing_mode = 'quote'` (a retry never switches it to instant).
+  The customer's answers (spaces and style, cameras and features, power needs and goal) are saved in `details` and shown to providers with
+  the photos. Providers send a price and message; the customer accepts one and pays through GetHome like any other service
+  (commission, escrow-style hold, payout and refund are unchanged).
+- Providers register the same way (one profile per category, same account). Required document: government ID. Optional: business
+  registration, certificate, reference letters. Their services are saved as quotation-only, so there are no prices to set.
+- Admin can tighten the required documents for a category in `REQUIRED_DOCS` (`services/routes.js`) and `services/admin.js`.
+- "Service not yet available in <state>" shows to customers until at least one verified provider covers that state.

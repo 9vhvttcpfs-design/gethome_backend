@@ -37,7 +37,7 @@ module.exports = function mountAdmin(app, db, core, identity) {
     const { count: failedRefunds } = await db.from('svc_refunds').select('id', { count: 'exact', head: true }).in('status', ['failed', 'pending']);
     const real = ['earned', 'paid_out'];
     res.json({
-      total: rows.length, moving: cnt(function (x) { return x.category_id === 'moving'; }), cleaning: cnt(function (x) { return x.category_id === 'cleaning'; }), fumigation: cnt(function (x) { return x.category_id === 'fumigation'; }),
+      total: rows.length, moving: cnt(function (x) { return x.category_id === 'moving'; }), cleaning: cnt(function (x) { return x.category_id === 'cleaning'; }), fumigation: cnt(function (x) { return x.category_id === 'fumigation'; }), interior_decor: cnt(function (x) { return x.category_id === 'interior_decor'; }), security_systems: cnt(function (x) { return x.category_id === 'security_systems'; }), solar: cnt(function (x) { return x.category_id === 'solar'; }),
       pending: cnt(function (x) { return pending.indexOf(x.status) !== -1; }), active: cnt(function (x) { return active.indexOf(x.status) !== -1; }),
       completed: cnt(function (x) { return done.indexOf(x.status) !== -1; }), cancelled: cnt(function (x) { return ['CANCELLED', 'REFUNDED', 'REJECTED'].indexOf(x.status) !== -1; }), disputed: cnt(function (x) { return x.status === 'DISPUTED'; }),
       transaction_value: sum(comm, 'gross_amount', function (c) { return c.status !== 'reversed'; }),
@@ -97,7 +97,7 @@ module.exports = function mountAdmin(app, db, core, identity) {
     const { data: p } = await db.from('svc_providers').select('*').eq('id', req.params.id).maybeSingle();
     if (!p) bad(404, 'Provider not found');
     if (status === 'verified') {
-      const need = { moving: ['id', 'drivers_licence', 'vehicle_papers'], cleaning: ['id'], fumigation: ['id', 'permit'] }[p.category_id];
+      const need = { moving: ['id', 'drivers_licence', 'vehicle_papers'], cleaning: ['id'], fumigation: ['id', 'permit'] }[p.category_id] || ['id'];
       const { data: docs } = await db.from('svc_provider_documents').select('doc_type, status').eq('provider_id', p.id);
       const missing = need.filter(function (t) { return !(docs || []).some(function (d) { return d.doc_type === t && d.status === 'approved'; }); });
       if (missing.length) bad(400, 'Approve these documents first: ' + missing.join(', '));

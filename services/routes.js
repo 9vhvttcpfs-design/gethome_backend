@@ -27,7 +27,13 @@ function inPilot(pilots, text) {
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const fail = function (status, msg) { throw new HttpError(status, msg); };
 
-const REQUIRED_DOCS = { moving: ['id', 'drivers_licence', 'vehicle_papers'], cleaning: ['id'], fumigation: ['id', 'permit'] };
+// Interior decor, security systems and solar are quotation-only: the customer describes the job, providers send a price.
+const QUOTE_CATS = ['interior_decor', 'security_systems', 'solar'];
+const CATS = ['moving', 'cleaning', 'fumigation'].concat(QUOTE_CATS);
+const REQUIRED_DOCS = { moving: ['id', 'drivers_licence', 'vehicle_papers'], cleaning: ['id'], fumigation: ['id', 'permit'], interior_decor: ['id'], security_systems: ['id'], solar: ['id'] };
+const DECOR_SCOPE = ['living_room', 'bedroom', 'kitchen', 'bathroom', 'office', 'whole_home', 'outdoor'];
+const SECURITY_FEATURES = ['cctv', 'night_vision', 'remote_view', 'alarm', 'electric_fence', 'access_control', 'intercom', 'gate_automation'];
+const SOLAR_NEEDS = ['lights_fans', 'tv_fridge', 'freezer', 'ac', 'pumping_machine', 'office_equipment', 'workshop'];
 const DOC_TYPES = ['id', 'drivers_licence', 'vehicle_papers', 'insurance', 'permit', 'business_reg', 'certificate', 'reference', 'other'];
 const safety = require('./safety');
 const AFTER_PAY = ['PAYMENT_CONFIRMED', 'PROVIDER_EN_ROUTE', 'IN_PROGRESS', 'COMPLETED', 'SETTLEMENT_PENDING', 'SETTLED', 'DISPUTED', 'REFUNDED'];
@@ -54,6 +60,9 @@ function cleanDetails(category, d) {
     });
   } else {
     Object.assign(out, { bathrooms: int(d.bathrooms, 0, 30), size_sqm: num(d.size_sqm, 0, 100000), rooms: int(d.rooms, 0, 100) });
+    if (category === 'interior_decor') { out.decor_scope = pickMany(d.decor_scope, DECOR_SCOPE); out.decor_style = str(d.decor_style, 80); out.budget_range = str(d.budget_range, 60); out.supply_items = bool(d.supply_items); }
+    if (category === 'security_systems') { out.install_kind = pickEnum(d.install_kind, ['new', 'upgrade', 'repair']) || 'new'; out.cameras_needed = int(d.cameras_needed, 0, 200); out.security_features = pickMany(d.security_features, SECURITY_FEATURES); }
+    if (category === 'solar') { out.solar_goal = pickEnum(d.solar_goal, ['backup', 'cut_bills', 'off_grid']); out.monthly_bill = num(d.monthly_bill, 0, 100000000); out.solar_needs = pickMany(d.solar_needs, SOLAR_NEEDS); out.battery_backup = bool(d.battery_backup); out.existing_inverter = bool(d.existing_inverter); out.roof_type = str(d.roof_type, 40); }
     if (category === 'cleaning') { out.frequency = pickEnum(d.frequency, ['once', 'weekly', 'biweekly', 'monthly']) || 'once'; out.cleaning_options = pickMany(d.cleaning_options, CLEAN_OPTIONS); }
     if (category === 'fumigation') { out.fumigation_options = pickMany(d.fumigation_options, FUM_OPTIONS); out.pest_type = str(d.pest_type, 80); out.severity = pickEnum(d.severity, ['low', 'medium', 'high']) || 'medium'; out.pets_children = bool(d.pets_children); }
   }
@@ -327,7 +336,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
   // (never exact coordinates), and only verified providers that are online and whose own coverage reaches the point.
   app.get(base + '/nearby', limiter(60 * 1000, 30, 'Too many requests. Please slow down.'), wrap(async function (req, res) {
     await userFrom(req);
-    const category = pickEnum(req.query.category, ['moving', 'cleaning', 'fumigation']);
+    const category = pickEnum(req.query.category, CATS);
     const lat = num(req.query.lat, -90, 90), lng = num(req.query.lng, -180, 180);
     if (!category || lat === null || lng === null) fail(400, 'Choose a service and a location');
     const s = await core.settings();
@@ -379,8 +388,12 @@ module.exports = function mountRoutes(app, db, core, extra) {
   }
   app.post(base + '/estimate', writeLimit, wrap(async function (req, res) {
     await userFrom(req);
-    const category = pickEnum(req.body.category, ['moving', 'cleaning', 'fumigation']);
+    const category = pickEnum(req.body.category, CATS);
     if (!category) fail(400, 'Choose a service');
+    if (QUOTE_CATS.indexOf(category) !== -1) {
+      const sq = await core.settings(), curq = core.curOf({ state: req.body.state });
+      return res.json({ currency: curq, quote_only: true, low: null, high: null, service_fee: core.feeFor(sq, curq), is_estimate: false, note: 'Providers send you a quotation after they see your details and photos. You compare and choose.' });
+    }
     const details = cleanDetails(category, req.body.details);
     const route = await resolveRoute(category, req.body);
     if (category === 'moving' && route.distance_km === null) fail(400, 'Add the pickup and destination location, or enter the distance in km');
@@ -396,8 +409,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
 
   // What the provider-matching and pricing need from the request, without creating a booking.
   async function draftBooking(body, s) {
-    const category = pickEnum(body.category, ['moving', 'cleaning', 'fumigation']);
+    const category = pickEnum(body.category, CATS);
     if (!category) fail(400, 'Choose a service');
+    if (QUOTE_CATS.indexOf(category) !== -1) fail(400, 'This service is priced by quotation. Request quotations instead.');
     const sub = str(body.subcategory_code, 60);
     if (!sub) fail(400, 'Choose the type of service');
     const details = cleanDetails(category, body.details);
@@ -460,7 +474,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const user = await userFrom(req);
     const s = await core.settings();
     if (!s.enabled) fail(503, 'GetHome Services is not taking bookings right now.');
-    const category = pickEnum(req.body.category, ['moving', 'cleaning', 'fumigation']);
+    const category = pickEnum(req.body.category, CATS);
     if (!category) fail(400, 'Choose a service');
     const sub = str(req.body.subcategory_code, 60);
     const { data: subRow } = await db.from('svc_subcategories').select('code').eq('code', sub).eq('category_id', category).eq('active', true).maybeSingle();
@@ -486,7 +500,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (category === 'moving' && details.move_kind === 'goods' && !details.items) fail(400, 'Tell us what goods or materials you are moving');
     const route = await resolveRoute(category, req.body);
     if (category === 'moving' && route.distance_km === null) fail(400, 'Add the pickup and destination location, or enter the distance in km');
-    const mode = req.body.pricing_mode === 'quote' ? 'quote' : 'instant';
+    const mode = (req.body.pricing_mode === 'quote' || QUOTE_CATS.indexOf(category) !== -1) ? 'quote' : 'instant';
     let chosen = null;
     if (mode === 'instant' && req.body.provider_id) {
       const draft = Object.assign(await draftBooking(Object.assign({}, req.body, { city: city, address: address, scheduled_date: date }), s), { scheduled_date: date });
@@ -496,7 +510,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     }
     const vts = await core.vehicleTypes();
     const rank = category === 'moving' ? L.minVehicleRank(details, vts) : null;
-    const est = L.estimateRange(category, details, route.distance_km || 0, rank ? (vts.find(function (v) { return v.rank === rank; }) || {}).code : null, core.rulesFor(s, core.curOf({ state: req.body.state })));
+    const est = QUOTE_CATS.indexOf(category) !== -1 ? { low: null, high: null } : L.estimateRange(category, details, route.distance_km || 0, rank ? (vts.find(function (v) { return v.rank === rank; }) || {}).code : null, core.rulesFor(s, core.curOf({ state: req.body.state })));
     const row = {
       ref: await newRef(), customer_id: user.id, category_id: category, subcategory_code: sub, status: 'REQUESTED', pricing_mode: mode,
       state: str(req.body.state, 80), city: city, address: address, lat: route.lat, lng: route.lng,
@@ -611,7 +625,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const { count } = await db.from('svc_booking_offers').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).in('status', ['offered', 'quoted']);
     if (count) fail(400, 'Providers are still being asked. Please wait for their reply.');
     const patch = {};
-    if (req.body.pricing_mode === 'quote') patch.pricing_mode = 'quote';
+    if (req.body.pricing_mode === 'quote' || QUOTE_CATS.indexOf(b.category_id) !== -1) patch.pricing_mode = 'quote';
     if (/^\d{4}-\d{2}-\d{2}$/.test(req.body.scheduled_date || '') && req.body.scheduled_date >= new Date().toISOString().slice(0, 10)) patch.scheduled_date = req.body.scheduled_date;
     // a fresh search from the smallest radius: forget providers that already declined
     await db.from('svc_booking_offers').delete().eq('booking_id', b.id).in('status', ['rejected', 'expired', 'withdrawn']);
@@ -806,7 +820,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
   }
   app.get(base + '/rate-advice', wrap(async function (req, res) {
     const user = await userFrom(req);
-    const category = pickEnum(req.query.category, ['moving', 'cleaning', 'fumigation']);
+    const category = pickEnum(req.query.category, CATS);
     const sub = str(req.query.subcategory_code, 60);
     if (!category) fail(400, 'Choose a service');
     const city = String(req.query.city || '').trim().toLowerCase();
@@ -835,8 +849,8 @@ module.exports = function mountRoutes(app, db, core, extra) {
   // ───────── providers ─────────
   function cleanChildren(category, body, s, cur) {
     const services = (Array.isArray(body.services) ? body.services : []).slice(0, 30).map(function (x) {
-      const keys = category === 'cleaning' ? CLEAN_OPTIONS : category === 'fumigation' ? FUM_OPTIONS : MOVE_EXTRAS;
-      return { subcategory_code: str(x.subcategory_code, 60), base_price: num(x.base_price, 0, 50000000) || 0, unit_price: num(x.unit_price, 0, 50000000) || 0, quote_only: bool(x.quote_only), active: x.active !== false,
+      const keys = category === 'cleaning' ? CLEAN_OPTIONS : category === 'fumigation' ? FUM_OPTIONS : category === 'moving' ? MOVE_EXTRAS : [];
+      return { subcategory_code: str(x.subcategory_code, 60), base_price: num(x.base_price, 0, 50000000) || 0, unit_price: num(x.unit_price, 0, 50000000) || 0, quote_only: QUOTE_CATS.indexOf(category) !== -1 || bool(x.quote_only), active: x.active !== false,
         extras: keys.reduce(function (o, k) { const v = num(x.extras && x.extras[k], 0, 5000000) || 0; if (v > 0) o[k] = v; return o; }, {}) };      // only extras the provider priced are offered
     }).filter(function (x) { return x.subcategory_code; });
     const rules = (cur === 'GHS' ? s.price_rules_gh : s.price_rules)[category === 'moving' ? 'moving' : category] || (cur === 'GHS' ? L.DEFAULT_RULES_GHS : {})[category] || {};
@@ -881,8 +895,8 @@ module.exports = function mountRoutes(app, db, core, extra) {
   app.post(base + '/providers/register', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);          // existing GetHome login - no second account
     const s = await core.settings();
-    const category = pickEnum(req.body.category, ['moving', 'cleaning', 'fumigation']);
-    if (!category) fail(400, 'Choose what you provide: moving, cleaning or fumigation');
+    const category = pickEnum(req.body.category, CATS);
+    if (!category) fail(400, 'Choose what you provide');
     const f = PROFILE_FIELDS(req.body);
     if (!f.full_name || !f.phone) fail(400, 'Your name and phone number are required');
     if (!f.id_type || !f.id_number) fail(400, 'Identity type and number are required');
