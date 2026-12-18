@@ -118,6 +118,8 @@ setInterval(customerMail.runScheduled, 10 * 60 * 1000);
 const lifecycleMail = require('./growth/lifecycleMail')(app, adminClient);
 setInterval(lifecycleMail.run, 15 * 60 * 1000);
 require('./growth/outreachAdmin')(app, adminClient);
+// Cold callers: admin adds callers + daily quota; callers sign in at /caller. See growth/callers.js
+require('./growth/callers')(app, adminClient);
 require('./growth/discovery')(app, adminClient);
 require('./growth/messaging')(app, adminClient);
 require('./growth/whatsapp')(app, adminClient);
@@ -6751,6 +6753,7 @@ body{overflow-wrap:break-word}
       <button id="tabBI">Growth BI</button>
       <button id="tabREC">Recruitment</button>
       <button id="tabMKT">Marketing</button>
+      <button id="tabCALL">Cold Callers</button>
     </div></div>
     <div class="group"><button type="button" class="parent" aria-haspopup="true" aria-expanded="false">Email</button><div class="menu">
       <button id="tabCUST">Customer Emails</button>
@@ -6787,7 +6790,7 @@ function markNav(){groups.forEach(function(g){g.classList.toggle('current',!!g.q
 groups.forEach(function(g){g.firstElementChild.onclick=function(e){e.stopPropagation();var open=!g.classList.contains('open');closeMenus();if(open){g.classList.add('open');g.firstElementChild.setAttribute('aria-expanded','true');}};});
 document.addEventListener('click',closeMenus);
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMenus();});
-function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST')?'none':'';markNav();load();}
+function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('tabCALL').className=m==='CALL'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST'||m==='CALL')?'none':'';markNav();load();}
 $('tabSA').onclick=function(){setTab('SA');};
 $('tabGHA').onclick=function(){setTab('GHA');};
 $('tabNIN').onclick=function(){setTab('NIN');};
@@ -6800,6 +6803,7 @@ $('tabMKT').onclick=function(){setTab('MKT');};
 $('tabBULK').onclick=function(){setTab('BULK');};
 $('tabSENT').onclick=function(){setTab('SENT');};
 $('tabCUST').onclick=function(){setTab('CUST');};
+$('tabCALL').onclick=function(){setTab('CALL');};
 $('filter').oninput=render;
 // Today: who to contact and what to post. Each action here updates the same records as Recruitment and Marketing.
 function waNumber(phone){var n=String(phone||'').replace(/[^0-9]/g,'');if(n.charAt(0)==='0')n='234'+n.slice(1);return n.length>=10?n:'';}
@@ -6989,6 +6993,68 @@ function loadSent(){
   list.appendChild(find);list.appendChild(rows);list.appendChild(info);list.appendChild(more);
   page();
 }
+// Cold callers: add callers, set each one's daily quota, see who finished today and read their call records.
+function loadCallers(){
+  $('listTitle').textContent='Cold Callers';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
+  var OUT={answered_interested:'Interested',answered_not_interested:'Not interested',callback:'Call back',no_answer:'No answer',busy:'Busy',voicemail:'Voicemail',wrong_number:'Wrong number',do_not_call:'Do not call'};
+  function say(el,t,c){el.className='msg'+(c?' '+c:'');el.textContent=t;}
+  api('/api/growth/callers','GET').then(function(d){
+    if(mode!=='CALL')return;
+    list.textContent='';
+    var met=d.callers.filter(function(c){return c.active&&c.today.completed;}).length,act=d.callers.filter(function(c){return c.active;}).length;
+    list.appendChild(mk('div','msg','Each active caller is given numbers automatically up to their daily quota (every time they open their page, and every 30 minutes). Callers sign in at /caller on this site. Day = Lagos time.'));
+    list.appendChild(mk('div',null,met+' of '+act+' active callers have finished today. '+d.pool_available+' prospect numbers still available to share.'));
+    var bar=mk('div');bar.style.margin='8px 0';
+    var share=mk('button','sec','Share numbers now'),shareMsg=mk('span','msg');shareMsg.style.marginLeft='8px';
+    share.onclick=function(){share.disabled=true;api('/api/growth/callers/distribute','POST').then(function(r){say(shareMsg,r.numbers_given+' numbers shared.','ok');loadCallers();}).catch(function(e){share.disabled=false;say(shareMsg,e.message,'err');});};
+    bar.appendChild(share);bar.appendChild(shareMsg);list.appendChild(bar);
+    // Add caller form
+    var add=mk('div');add.style.cssText='border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:8px 0 14px';
+    add.appendChild(mk('div',null,'Add a caller'));
+    function field(ph,type,w){var i=mk('input');i.placeholder=ph;i.type=type||'text';i.style.cssText='margin:4px 6px 4px 0;width:'+(w||'180px');add.appendChild(i);return i;}
+    var fn=field('Full name'),fe=field('Email','email'),fp=field('Phone (optional)'),fw=field('Password (8+ characters)','text'),fq=field('Numbers per day','number','130px');fq.value=30;fq.min=1;fq.max=500;
+    var addBtn=mk('button',null,'Add caller'),addMsg=mk('div','msg');
+    addBtn.onclick=function(){addBtn.disabled=true;say(addMsg,'Adding...');
+      api('/api/growth/callers','POST',{full_name:fn.value,email:fe.value,phone:fp.value,password:fw.value,daily_quota:Number(fq.value)}).then(function(r){loadCallers();}).catch(function(e){addBtn.disabled=false;say(addMsg,e.message,'err');});};
+    add.appendChild(mk('br'));add.appendChild(addBtn);add.appendChild(addMsg);list.appendChild(add);
+    if(!d.callers.length){list.appendChild(mk('div','msg','No callers yet.'));return;}
+    d.callers.forEach(function(c){
+      var box=mk('div');box.style.cssText='border-top:1px solid #eee;padding:10px 0';
+      var head=mk('div',null,c.full_name+(c.active?'':' (inactive)'));head.style.fontWeight='600';box.appendChild(head);
+      box.appendChild(mk('div','msg',c.email+(c.phone?' - '+c.phone:'')+(c.last_login_at?' - last sign-in '+new Date(c.last_login_at).toLocaleString():' - has not signed in yet')));
+      var t=c.today;
+      var st=mk('div',null,'Today: '+t.calls+' of '+t.target+' calls - '+(c.active?(t.completed?'COMPLETED':'not finished'):'inactive')+' ('+t.answered+' answered, '+t.interested+' interested, '+t.recordings+' recorded, '+Math.round(t.talk_seconds/60)+' min talk time)');
+      st.style.color=!c.active?'#64748b':(t.completed?'#15803d':'#b45309');box.appendChild(st);
+      box.appendChild(mk('div','msg',c.waiting+' numbers waiting - target met on '+c.days_met_7+' of the last 7 days'));
+      var q=mk('input');q.type='number';q.min=1;q.max=500;q.value=c.daily_quota;q.style.cssText='width:90px;margin:6px 6px 6px 0';
+      var saveQ=mk('button','sec','Save quota'),tog=mk('button','sec',c.active?'Deactivate':'Activate'),pw=mk('button','sec','Reset password'),rec=mk('button','sec','Call records'),m=mk('span','msg');
+      saveQ.style.marginRight=tog.style.marginRight=pw.style.marginRight=rec.style.marginRight='6px';
+      function patch(body,ok){api('/api/growth/callers/'+c.id,'PATCH',body).then(function(){say(m,ok,'ok');loadCallers();}).catch(function(e){say(m,e.message,'err');});}
+      saveQ.onclick=function(){patch({daily_quota:Number(q.value)},'Saved.');};
+      tog.onclick=function(){if(c.active&&!confirm('Deactivate '+c.full_name+'? They are signed out and their waiting numbers go back to the pool.'))return;patch({active:!c.active},'Updated.');};
+      pw.onclick=function(){var v=prompt('New password for '+c.full_name+' (8+ characters):');if(v)patch({password:v},'Password changed.');};
+      box.appendChild(q);box.appendChild(saveQ);box.appendChild(tog);box.appendChild(pw);box.appendChild(rec);box.appendChild(m);
+      var recs=mk('div');box.appendChild(recs);
+      rec.onclick=function(){
+        if(recs.firstChild){recs.textContent='';return;}
+        recs.textContent='Loading...';
+        api('/api/growth/callers/'+c.id+'/calls?days=14','GET').then(function(r){
+          recs.textContent='';
+          if(!r.calls.length){recs.appendChild(mk('div','msg','No calls logged in the last 14 days.'));return;}
+          r.calls.forEach(function(k){
+            var p=k.prospect||{};var row=mk('div');row.style.cssText='border-top:1px dashed #e2e8f0;padding:6px 0;font-size:13px';
+            row.appendChild(mk('div',null,k.day+' - '+(p.agency_name||p.name||'Unnamed')+' ('+(p.phone||'no number')+') - '+(OUT[k.outcome]||k.outcome)+(k.duration_seconds!=null?' - '+Math.round(k.duration_seconds/60*10)/10+' min'+(k.duration_seconds>60?' (OVER 1 MIN)':''):'')));
+            if(k.notes)row.appendChild(mk('div','msg',k.notes));
+            if(k.has_recording){var pl=mk('button','sec','Play recording');pl.onclick=function(){pl.disabled=true;api('/api/growth/callers/recording/'+k.id,'GET').then(function(u){pl.disabled=false;var a=row.querySelector('audio');if(a)a.remove();var au=document.createElement('audio');au.controls=true;au.src=u.url;au.style.cssText='display:block;margin-top:4px;width:100%';row.appendChild(au);au.play().catch(function(){});}).catch(function(e){pl.disabled=false;say(m,e.message,'err');});};row.appendChild(pl);}
+            recs.appendChild(row);
+          });
+        }).catch(function(e){recs.textContent='';say(m,e.message,'err');});
+      };
+      if(c.history.length){var h=mk('div','msg','Recent days: '+c.history.map(function(x){return x.day.slice(5)+' '+x.calls+'/'+c.daily_quota;}).join(' | '));box.appendChild(h);}
+      list.appendChild(box);
+    });
+  }).catch(function(e){$('list').textContent='';$('listMsg').className='msg err';$('listMsg').textContent=e.message;});
+}
 function loadCustomers(){
   $('listTitle').textContent='Customer Emails';$('listMsg').textContent='';var list=$('list');list.textContent='';
   list.appendChild(mk('div','msg','Invite registered customers back to find a home, a commercial space or a shortlet. Every email has buttons for each and an unsubscribe link.'));
@@ -7080,6 +7146,7 @@ function loadCustomers(){
   api('/api/growth/customer-mail/schedule','GET').then(function(d){show(d);fillForm();}).catch(function(e){dState.className='msg err';dState.textContent=e.message;});
 }
 function load(){
+  if(mode==='CALL')return loadCallers();
   if(mode==='CUST')return loadCustomers();
   if(mode==='SENT')return loadSent();
   if(mode==='BULK')return loadBulk();
