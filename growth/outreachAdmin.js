@@ -10,7 +10,7 @@ const C = require('./consent');
 const P = require('./places');
 
 const STAGES = ['new', 'qualified', 'permission_obtained', 'campaign_ready', 'contacted', 'interested', 'applied', 'approved', 'subscribed', 'lost'];
-const CATEGORIES = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'other'];
+const CATEGORIES = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'moving_company', 'cleaning_company', 'fumigation_company', 'other'];
 const SOURCES = ['manual', 'csv_import', 'referral', 'walk_in', 'social', 'event', 'website', 'osm', 'website_crawl', 'provider'];
 const CONSENT_BASIS_GRANT = ['explicit_opt_in', 'prospect_requested', 'existing_relationship', 'referred_with_consent', 'imported_attested'];
 const CONSENT_BASIS_WITHDRAW = ['withdrawn_by_prospect', 'withdrawn_by_admin'];

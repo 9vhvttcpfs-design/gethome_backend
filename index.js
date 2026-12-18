@@ -7043,7 +7043,7 @@ function loadCallers(){
           if(!r.calls.length){recs.appendChild(mk('div','msg','No calls logged in the last 14 days.'));return;}
           r.calls.forEach(function(k){
             var p=k.prospect||{};var row=mk('div');row.style.cssText='border-top:1px dashed #e2e8f0;padding:6px 0;font-size:13px';
-            row.appendChild(mk('div',null,k.day+' - '+(p.agency_name||p.name||'Unnamed')+' ('+(p.phone||'no number')+') - '+(OUT[k.outcome]||k.outcome)+(k.duration_seconds!=null?' - '+Math.round(k.duration_seconds/60*10)/10+' min'+(k.duration_seconds>60?' (OVER 1 MIN)':''):'')));
+            row.appendChild(mk('div',null,k.day+' - '+(p.agency_name||p.name||'Unnamed')+(p.category&&p.category!=='other'?' ['+p.category.replace(/_/g,' ')+']':'')+' ('+(p.phone||'no number')+') - '+(OUT[k.outcome]||k.outcome)+(k.duration_seconds!=null?' - '+Math.round(k.duration_seconds/60*10)/10+' min'+(k.duration_seconds>60?' (OVER 1 MIN)':''):'')));
             if(k.notes)row.appendChild(mk('div','msg',k.notes));
             if(k.has_recording){var pl=mk('button','sec','Play recording');pl.onclick=function(){pl.disabled=true;api('/api/growth/callers/recording/'+k.id,'GET').then(function(u){pl.disabled=false;var a=row.querySelector('audio');if(a)a.remove();var au=document.createElement('audio');au.controls=true;au.src=u.url;au.style.cssText='display:block;margin-top:4px;width:100%';row.appendChild(au);au.play().catch(function(){});}).catch(function(e){pl.disabled=false;say(m,e.message,'err');});};row.appendChild(pl);}
             recs.appendChild(row);

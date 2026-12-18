@@ -120,7 +120,7 @@ module.exports = function mountCallers(app, db) {
       const days = Math.min(Math.max(parseInt(req.query.days, 10) || 14, 1), 90);
       const since = lagosDate(Date.now() - days * 86400000);
       const { data, error } = await db.from('gx_call_assignments')
-        .select('id, outcome, notes, duration_seconds, recording_path, completed_at, completed_date, prospect:gx_prospects(name, agency_name, phone, city, state)')
+        .select('id, outcome, notes, duration_seconds, recording_path, completed_at, completed_date, prospect:gx_prospects(name, agency_name, phone, city, state, category, type)')
         .eq('caller_id', req.params.id).eq('status', 'done').gte('completed_date', since)
         .order('completed_at', { ascending: false }).limit(500);
       if (error) throw error;
@@ -179,7 +179,7 @@ module.exports = function mountCallers(app, db) {
       try { await topup(req.caller.id); } catch (e) { console.error('topup on load:', e.message); }
       const today = lagosDate();
       const { data: waiting, error } = await db.from('gx_call_assignments')
-        .select('id, assigned_date, prospect:gx_prospects(name, agency_name, phone, city, state, notes)')
+        .select('id, assigned_date, prospect:gx_prospects(name, agency_name, phone, city, state, notes, category, type)')
         .eq('caller_id', req.caller.id).eq('status', 'pending').order('assigned_at', { ascending: true }).limit(500);
       if (error) throw error;
       const { count: done } = await db.from('gx_call_assignments').select('id', { count: 'exact', head: true }).eq('caller_id', req.caller.id).eq('completed_date', today);

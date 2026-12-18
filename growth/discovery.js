@@ -283,7 +283,7 @@ async function ingestCandidate(db, cand, ctx) {
     for (const c of contacts) { const { error } = await db.from('gx_prospect_contacts').insert([Object.assign({}, c, { prospect_id: pid })]); if (error && error.code !== '23505') console.error('ingest enrich:', error.message); }
     return { status: 'duplicate', id: pid, reasons: dups[0].reasons };
   }
-  const category = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'other'].includes(cand.category) ? cand.category : null;
+  const category = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'moving_company', 'cleaning_company', 'fumigation_company', 'other'].includes(cand.category) ? cand.category : null;
   const row = {
     name, contact_person: clip(cand.contact_person, 120), category, type: category === 'independent_agent' ? 'agent' : 'agency',
     state: clip(cand.state, 60), city: clip(cand.city, 60), website, website_domain: domain, source_url: sourceUrl, name_key: key,

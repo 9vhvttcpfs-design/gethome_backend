@@ -34,6 +34,8 @@ a.call{display:inline-block;background:#16a34a;color:#fff;text-decoration:none;b
 .name{font-weight:700}
 .sub{font-size:13px;color:#64748b}
 .rule{background:#fff7ed;border:1px solid #fdba74;color:#9a3412;border-radius:10px;padding:10px 12px;font-size:14px;margin:12px 0}
+.kind{display:inline-block;font-size:12px;font-weight:700;border-radius:6px;padding:2px 8px;margin-bottom:6px;color:#fff;background:#475569}
+.kind.agent{background:#0a2240}.kind.mover{background:#c2410c}.kind.cleaner{background:#0e7490}.kind.fumigator{background:#7c3aed}
 .badge{display:inline-block;font-size:12px;border-radius:99px;padding:2px 10px;background:#dcfce7;color:#166534;font-weight:600}
 </style></head><body>
 <div class="wrap">
@@ -94,8 +96,11 @@ function render(){
   if(!d.waiting.length){list.appendChild(mk('div','card sub',p.completed?'You have finished today. Well done.':'No numbers waiting right now. Check again shortly - the admin may need to add more prospects.'));return;}
   d.waiting.forEach(function(w){list.appendChild(card(w));});
 }
+var KINDS={independent_agent:['Real estate agent','agent'],established_agency:['Real estate agency','agent'],commercial_agent:['Commercial agent','agent'],residential_agent:['Residential agent','agent'],property_consultant:['Property consultant','agent'],moving_company:['Moving company / movers','mover'],cleaning_company:['Cleaning company','cleaner'],fumigation_company:['Fumigation company','fumigator'],other:['Other business','']};
 function card(w){
   var pr=w.prospect||{},c=mk('div','card');
+  var k=KINDS[pr.category]||(pr.type==='agent'?['Real estate agent','agent']:pr.type==='agency'?['Real estate agency','agent']:null);
+  if(k)c.appendChild(mk('span','kind '+k[1],k[0]));
   c.appendChild(mk('div','name',pr.agency_name||pr.name||'Unnamed'));
   if(pr.agency_name&&pr.name)c.appendChild(mk('div','sub',pr.name));
   c.appendChild(mk('div','sub',[pr.city,pr.state].filter(Boolean).join(', ')));
