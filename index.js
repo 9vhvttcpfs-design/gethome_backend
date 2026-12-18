@@ -10141,6 +10141,14 @@ app.post('/api/flutterwave/initialize-transaction', async (req, res) => {
     const reference = 'GH-' + Date.now() + '-' + Math.floor(Math.random() * 10000);
     var paymentType = req.body.meta?.payment_type || '';
 
+    // A shortlet its agent has marked booked cannot be paid for until the agent unmarks it.
+    if (property_id && !paymentType) {
+      const { data: booking } = await adminClient.from('properties').select('purpose, is_booked').eq('id', property_id).maybeSingle();
+      if (booking && booking.purpose === 'shortlet' && booking.is_booked) {
+        return res.status(409).json({ error: 'This shortlet is currently booked. Please check back later or choose another.' });
+      }
+    }
+
     if (paymentType === 'unlimited_plan' && !req.body.meta?.agent_id) {
       console.error('Unlimited plan initialize-transaction missing agent_id in meta:', JSON.stringify(req.body.meta));
       return res.status(400).json({ error: 'agent_id is required in meta for unlimited_plan payments' });
