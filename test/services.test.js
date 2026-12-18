@@ -262,3 +262,15 @@ test('extras: priced extras are added, unpriced ones are reported and never char
   const f = L.priceFor('fumigation', { bedrooms: 2, fumigation_options: ['follow_up_visit'] }, 0, { extras: { follow_up_visit: 5000 } }, null, {});
   assert.ok(f.breakdown.some(b => b.amount === 5000) && f.unavailable.length === 0);
 });
+
+test('a provider is only matched for services the admin has approved', () => {
+  const b = booking({ category_id: 'solar', subcategory_code: 'solar_home' });
+  const base = { category_id: 'solar', services: [{ subcategory_code: 'solar_home', active: true, approval_status: 'pending' }] };
+  assert.equal(L.eligibility(provider(base), b, { vehicleTypes: [] }).ok, false);
+  base.services[0].approval_status = 'rejected';
+  assert.equal(L.eligibility(provider(base), b, { vehicleTypes: [] }).ok, false);
+  base.services[0].approval_status = 'approved';
+  assert.equal(L.eligibility(provider(base), b, { vehicleTypes: [] }).ok, true);
+  base.services[0].approval_status = undefined;                        // older rows without the field keep working
+  assert.equal(L.eligibility(provider(base), b, { vehicleTypes: [] }).ok, true);
+});

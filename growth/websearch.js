@@ -45,13 +45,14 @@ async function defaultCreate(params) {
 }
 
 // Returns { sites: [{ url, name, city }], searches }.
-async function searchAgencies({ state, city, target, round, exclude, create }) {
+async function searchAgencies({ state, city, target, service, round, exclude, create }) {
+  const svc = require('./serviceTargets').SERVICES[service] || null;
   const region = P.canonicalState(state);
   const country = P.countryOf(region) === 'GH' ? 'Ghana' : 'Nigeria';
   const place = [city, region === 'Abuja' ? 'Abuja (Federal Capital Territory)' : region + (country === 'Ghana' ? ' Region' : ' State'), country].filter(Boolean).join(', ');
-  const who = target === 'agent' ? 'independent real estate agents and realtors' : target === 'both' ? 'real estate agencies and independent agents' : 'real estate agencies';
+  const who = svc ? svc.label : target === 'agent' ? 'independent real estate agents and realtors' : target === 'both' ? 'real estate agencies and independent agents' : 'real estate agencies';
   const skip = [...(exclude || [])].slice(0, 150);
-  const user = 'Search the web for ' + who + ' based in or serving ' + place + '. This search round, concentrate on ' + FOCUS[(round || 0) % FOCUS.length] + '.\n' +
+  const user = 'Search the web for ' + who + ' based in or serving ' + place + '. This search round, concentrate on ' + (svc ? svc.focus : FOCUS)[(round || 0) % (svc ? svc.focus : FOCUS).length] + '.\n' +
     'Search several different ways, including by the main towns and cities in that area.\n' +
     'Return only businesses that have their own website. Leave out property portals, business directories, news articles and social media pages.' +
     (skip.length ? '\nWe already have these websites, so find different ones: ' + skip.join(', ') : '') +

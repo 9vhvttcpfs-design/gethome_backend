@@ -169,7 +169,7 @@ module.exports = function mountRoutes(app, db, core, extra) {
         (ps || []).forEach(function (p) { provs[p.id] = p; });
       }
       out.quotes = (qs || []).map(function (q) { const p = provs[q.provider_id] || {}; return { id: q.id, amount: q.amount, message: q.message, eta: q.eta,
-        provider: { business_name: p.business_name, name: p.full_name, rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed } }; });
+        provider: { id: q.provider_id, business_name: p.business_name, name: p.full_name, rating_avg: p.rating_avg, rating_count: p.rating_count, jobs_completed: p.jobs_completed } }; });
     }
     if (b.status === 'MATCHING') {
       const { count } = await db.from('svc_booking_offers').select('id', { count: 'exact', head: true }).eq('booking_id', b.id).eq('status', 'offered').gt('expires_at', new Date().toISOString());
@@ -255,7 +255,8 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (!req.file) fail(400, 'No file received');
     const ext = MIME[req.file.mimetype];
     if (!ext) fail(400, 'Only JPG, PNG, WEBP or PDF files are allowed');
-    const purpose = pickEnum(req.body.purpose, ['doc', 'vehicle', 'booking', 'job', 'dispute']) || 'doc';
+    const purpose = pickEnum(req.body.purpose, ['doc', 'vehicle', 'booking', 'job', 'dispute', 'portfolio']) || 'doc';
+    if (purpose === 'portfolio' && ext === 'pdf') fail(400, 'Work photos must be JPG, PNG or WEBP images');
     const path = user.id + '/' + purpose + '/' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '.' + ext;
     const { error } = await db.storage.from(core.BUCKET).upload(path, req.file.buffer, { contentType: req.file.mimetype, upsert: false });
     if (error) { console.error('svc upload failed:', error.message); fail(500, 'Upload failed. Make sure the "' + core.BUCKET + '" storage bucket exists.'); }
@@ -876,14 +877,35 @@ module.exports = function mountRoutes(app, db, core, extra) {
     }).filter(function (r) { return r.from_area && r.to_area && r.price; });
     return { services: services, vehicles: vehicles, areas: areas, availability: availability, routes: routes };
   }
+  // Saves the provider's lists. For services, a service that was approved (or rejected) before keeps that decision;
+  // a service added now starts "pending" until an admin approves it. Returns the newly added service codes.
   async function replaceChildren(pid, ch, which) {
     const tables = { services: 'svc_provider_services', vehicles: 'svc_provider_vehicles', areas: 'svc_provider_areas', availability: 'svc_provider_availability', routes: 'svc_provider_routes' };
+    let added = [];
     for (const k of which) {
       if (!ch[k]) continue;
+      let rows = ch[k];
+      if (k === 'services') {
+        const { data: old } = await db.from('svc_provider_services').select('subcategory_code, approval_status, review_note, reviewed_at').eq('provider_id', pid);
+        const was = {}; (old || []).forEach(function (o) { was[o.subcategory_code] = o; });
+        rows = rows.map(function (r) {
+          const o = was[r.subcategory_code];
+          return Object.assign({}, r, o ? { approval_status: o.approval_status || 'approved', review_note: o.review_note || null, reviewed_at: o.reviewed_at || null } : { approval_status: 'pending' });
+        });
+        added = rows.filter(function (r) { return r.approval_status === 'pending' && !was[r.subcategory_code]; }).map(function (r) { return r.subcategory_code; });
+      }
       const d = await db.from(tables[k]).delete().eq('provider_id', pid);
       if (d.error) throw new Error(d.error.message);
-      if (ch[k].length) { const i = await db.from(tables[k]).insert(ch[k].map(function (r) { return Object.assign({}, r, { provider_id: pid }); })); if (i.error) throw new Error(i.error.message); }
+      if (rows.length) { const i = await db.from(tables[k]).insert(rows.map(function (r) { return Object.assign({}, r, { provider_id: pid }); })); if (i.error) throw new Error(i.error.message); }
     }
+    return added;
+  }
+  // Work photos shown to customers: signed links, only for verified providers, never exposing storage paths.
+  async function portfolioFor(providerId, ttl) {
+    const { data } = await db.from('svc_provider_portfolio').select('id, file_path, caption, sort').eq('provider_id', providerId).order('sort', { ascending: true }).limit(40);
+    const rows = data || [];
+    const urls = rows.length ? await core.signPaths(rows.map(function (r) { return r.file_path; }), ttl || 3600) : {};
+    return rows.map(function (r) { return { id: r.id, caption: r.caption, url: urls[r.file_path] || null, file_path: r.file_path }; }).filter(function (r) { return r.url; });
   }
   const PROFILE_FIELDS = function (b) {
     return { business_name: str(b.business_name, 120), full_name: str(b.full_name, 120), phone: str(b.phone, 30), base_city: str(b.base_city, 80), base_state: str(b.base_state, 80),
@@ -930,6 +952,10 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const pid = ins.data.id;
     try {
       await replaceChildren(pid, ch, ['services', 'vehicles', 'areas', 'availability', 'routes']);
+      const shots = (Array.isArray(req.body.portfolio) ? req.body.portfolio : []).slice(0, 24).filter(function (x) { return x && typeof x.file_path === 'string'; });
+      if (shots.length && ownsPaths(user, shots.map(function (x) { return x.file_path; }))) {
+        await db.from('svc_provider_portfolio').insert(shots.map(function (x, i) { return { provider_id: pid, file_path: x.file_path, caption: str(x.caption, 140), sort: i }; }));
+      }
       if (docs.length) await db.from('svc_provider_documents').insert(docs.map(function (d) { return { provider_id: pid, doc_type: d.doc_type, file_path: d.file_path }; }));
     } catch (e) { await db.from('svc_providers').delete().eq('id', pid); console.error('svc provider children:', e.message); fail(500, 'Could not save your details. Please try again.'); }
     await notifyAdmin(null, 'provider_registered', 'New ' + category + ' provider: ' + (f.business_name || f.full_name), (f.business_name || f.full_name) + ' registered as a ' + category + ' provider' + (complete ? ' and uploaded all required documents.' : ' (documents still missing).'));
@@ -948,7 +974,9 @@ module.exports = function mountRoutes(app, db, core, extra) {
         known = { id_type: ag.nin_number ? 'NIN' : (ag.ghana_card_number ? 'Ghana Card' : ''), id_number: idNum, cac_number: ag.cac_number || '', agent_type: ag.agent_type || 'agent' };
       }
     } catch (e) { known = null; }
-    res.json({ commission_pct: s.commission_pct, required_documents: REQUIRED_DOCS, providers: data || [], known_identity: known });
+    const list = data || [];
+    for (const p of list) { p.portfolio = (await portfolioFor(p.id, 3600)).map(function (x) { return { id: x.id, caption: x.caption, url: x.url, file_path: x.file_path }; }); }
+    res.json({ commission_pct: s.commission_pct, required_documents: REQUIRED_DOCS, providers: list, known_identity: known });
   }));
   app.put(base + '/providers/:pid', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);
@@ -980,8 +1008,34 @@ module.exports = function mountRoutes(app, db, core, extra) {
     if (which.indexOf('areas') !== -1) await fillAreaCoords(ch.areas);
     if (which.indexOf('vehicles') !== -1 && prov.category_id === 'moving' && !ch.vehicles.length) fail(400, 'Keep at least one vehicle');
     if (Object.keys(patch).length > 1) { const u = await db.from('svc_providers').update(patch).eq('id', prov.id); if (u.error) fail(500, 'Could not save'); }
-    await replaceChildren(prov.id, ch, which);
-    res.json({ success: true });
+    const added = await replaceChildren(prov.id, ch, which);
+    if (added.length && prov.status === 'verified') {
+      await notifyAdmin(null, 'provider_service_added', 'New service to approve', (prov.business_name || prov.full_name) + ' added: ' + added.join(', ').replace(/_/g, ' ') + '. Approve it in Providers before they can be matched for it.');
+    }
+    res.json({ success: true, pending_approval: added });
+  }));
+  // Provider replaces their list of work photos (optional, up to 24).
+  app.put(base + '/providers/:pid/portfolio', writeLimit, wrap(async function (req, res) {
+    const user = await userFrom(req);
+    const prov = await ownProvider(user, req.params.pid);
+    const items = (Array.isArray(req.body.items) ? req.body.items : []).slice(0, 24).filter(function (x) { return x && typeof x.file_path === 'string'; });
+    if (!ownsPaths(user, items.map(function (x) { return x.file_path; }))) fail(400, 'Invalid photo');
+    const del = await db.from('svc_provider_portfolio').delete().eq('provider_id', prov.id);
+    if (del.error) fail(500, 'Could not save your photos');
+    if (items.length) {
+      const ins = await db.from('svc_provider_portfolio').insert(items.map(function (x, i) { return { provider_id: prov.id, file_path: x.file_path, caption: str(x.caption, 140), sort: i }; }));
+      if (ins.error) fail(500, 'Could not save your photos');
+    }
+    res.json({ success: true, count: items.length });
+  }));
+  // Customers: a verified provider's work photos.
+  app.get(base + '/providers/:pid/portfolio', wrap(async function (req, res) {
+    await userFrom(req);
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.pid)) fail(400, 'Invalid provider');
+    const { data: p } = await db.from('svc_providers').select('id, status, business_name, full_name').eq('id', req.params.pid).maybeSingle();
+    if (!p || p.status !== 'verified') return res.json({ items: [] });
+    const items = await portfolioFor(p.id, 3600);
+    res.json({ provider: p.business_name || String(p.full_name || '').split(' ')[0], items: items.map(function (x) { return { id: x.id, caption: x.caption, url: x.url }; }) });
   }));
   app.post(base + '/providers/:pid/documents', writeLimit, wrap(async function (req, res) {
     const user = await userFrom(req);

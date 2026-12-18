@@ -13,6 +13,9 @@ const { limiter } = require('../middleware/security');
 const D = require('./dedupe');
 const C = require('./consent');
 const P = require('./places');
+const ST = require('./serviceTargets');
+// What a discovered business is saved as: a service category when searching for service providers, else agency / agent.
+const catFor = (ctx) => ((ST.SERVICES[(ctx.params || {}).service] || {}).category) || (ctx.target === 'agent' ? 'independent_agent' : 'established_agency');
 const Web = require('./websearch');
 
 const OUR_UA_TOKEN = 'gethomeoutreach';
@@ -158,7 +161,7 @@ async function crawlSite(spec, ctx) {
       x.links.forEach((l) => { if (!seen.has(l)) pages.push(l); });
     }
     if (!name) return { item: null, notes: notes.concat(home + ': no business name found; add one when listing the URL') };
-    return { item: { name, category: spec.category || (ctx.target === 'agent' ? 'independent_agent' : 'established_agency'), state: spec.state || ctx.state, city: spec.city || ctx.city, website: home, source_url: home, contacts: emails.concat(phones), raw: { pages_read: [...seen] } }, notes };
+    return { item: { name, category: spec.category || catFor(ctx), state: spec.state || ctx.state, city: spec.city || ctx.city, website: home, source_url: home, contacts: emails.concat(phones), raw: { pages_read: [...seen] } }, notes };
   } catch (e) { return { item: null, notes: notes.concat(home + ': ' + e.message) }; }
 }
 
@@ -180,7 +183,7 @@ registerAdapter({
     const seen = new Set((Array.isArray(prev.seen) ? prev.seen : []).concat(ctx.knownDomains || []));
     if (!queue.length) {
       if (!ctx.state && !ctx.city) throw new Error('Choose a state');
-      const r = await (ctx.search || Web.searchAgencies)({ state: ctx.state || ctx.city, city: ctx.state ? ctx.city : null, target: ctx.target, round, exclude: seen });
+      const r = await (ctx.search || Web.searchAgencies)({ state: ctx.state || ctx.city, city: ctx.state ? ctx.city : null, target: ctx.target, service: (ctx.params || {}).service, round, exclude: seen });
       queue = r.sites; round++; found = r.sites.length;
       r.sites.forEach((s) => seen.add(D.domainOf(s.url)));
     }
@@ -188,7 +191,7 @@ registerAdapter({
     const { items, notes } = await crawlMany(batch, ctx);
     // A website that could not be read is still worth keeping: its name and address came from the search.
     const readOk = new Set(items.map((i) => i.website));
-    batch.forEach((s) => { if (s.name && !readOk.has(s.url)) items.push({ name: s.name, category: ctx.target === 'agent' ? 'independent_agent' : 'established_agency', state: ctx.state, city: s.city || ctx.city, website: s.url, source_url: s.url, contacts: [], raw: { from: 'web_search' } }); });
+    batch.forEach((s) => { if (s.name && !readOk.has(s.url)) items.push({ name: s.name, category: catFor(ctx), state: ctx.state, city: s.city || ctx.city, website: s.url, source_url: s.url, contacts: [], raw: { from: 'web_search' } }); });
     if (found !== null) notes.unshift('Search round ' + round + ' found ' + found + ' new websites');
     const done = !rest.length && (round >= WEB_MAX_ROUNDS || found === 0);
     return { items, done, params: { queue: rest, round, seen: [...seen].slice(-300) }, notes: notes.join('; ') };
@@ -223,8 +226,11 @@ registerAdapter({
       ? 'node["place"~"^(city|town|suburb)$"]["name"="' + city + '"](area.c)->.p;'
       : 'rel(area.c)["boundary"="administrative"]["name"~"^(' + area + ')( State| Region)?$",i];map_to_area->.a;';
     const scope = city ? '(around.p:15000)' : '(area.a)';
-    const q = '[out:json][timeout:60];area["ISO3166-1"~"^(NG|GH)$"]["admin_level"="2"]->.c;' + where +
-      '(nwr["office"~"^(estate_agent|property_management)$"]' + scope + ';nwr["shop"="estate_agent"]' + scope + ';nwr["office"]["name"~"real ?estate|realt|propert",i]' + scope + ';);out tags center ' + n + ';';
+    const svc = ST.SERVICES[(ctx.params || {}).service];
+    const filters = svc
+      ? svc.osmTags.map((t) => 'nwr["' + t[0] + '"="' + t[1] + '"]' + scope + ';').join('') + ['office', 'shop', 'craft'].map((k) => 'nwr["' + k + '"]["name"~"' + svc.nameRe + '",i]' + scope + ';').join('')
+      : 'nwr["office"~"^(estate_agent|property_management)$"]' + scope + ';nwr["shop"="estate_agent"]' + scope + ';nwr["office"]["name"~"real ?estate|realt|propert",i]' + scope + ';';
+    const q = '[out:json][timeout:60];area["ISO3166-1"~"^(NG|GH)$"]["admin_level"="2"]->.c;' + where + '(' + filters + ');out tags center ' + n + ';';
     // The public servers are often at capacity, so try a second one before giving up.
     const servers = ctx.overpassUrl ? [ctx.overpassUrl] : [OVERPASS_URL, 'https://overpass.kumi.systems/api/interpreter'];
     let j = null, problem = null;
@@ -244,9 +250,9 @@ registerAdapter({
       [t.phone, t['contact:phone'], t.mobile, t['contact:mobile']].forEach((v) => split(v).forEach((p) => contacts.push({ channel: 'phone', value: p, source_url: src })));
       split(t['contact:whatsapp']).forEach((p) => contacts.push({ channel: 'whatsapp', value: p, source_url: src }));
       [t.email, t['contact:email']].forEach((v) => split(v).forEach((e) => contacts.push({ channel: 'email', value: e, source_url: src })));
-      return { name: t.name, category: ctx.target === 'agent' ? 'independent_agent' : 'established_agency', state: ctx.state, city: t['addr:city'] || city, website: t.website || t['contact:website'] || t.url || null, source_url: src, contacts, raw: t, notes: 'Source: OpenStreetMap contributors (ODbL)' };
+      return { name: t.name, category: catFor(ctx), state: ctx.state, city: t['addr:city'] || city, website: t.website || t['contact:website'] || t.url || null, source_url: src, contacts, raw: t, notes: 'Source: OpenStreetMap contributors (ODbL)' };
     }).filter(Boolean);
-    return { items, done: true, notes: 'OpenStreetMap has ' + items.length + ' named estate agents for ' + (city || state) + (items.length < 10 ? '. Use "Search the web" for many more.' : '') };
+    return { items, done: true, notes: 'OpenStreetMap has ' + items.length + ' named ' + (svc ? svc.noun : 'estate agents') + ' for ' + (city || state) + (items.length < 10 ? '. Use "Search the web" for many more.' : '') };
   },
 });
 
@@ -283,7 +289,7 @@ async function ingestCandidate(db, cand, ctx) {
     for (const c of contacts) { const { error } = await db.from('gx_prospect_contacts').insert([Object.assign({}, c, { prospect_id: pid })]); if (error && error.code !== '23505') console.error('ingest enrich:', error.message); }
     return { status: 'duplicate', id: pid, reasons: dups[0].reasons };
   }
-  const category = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'moving_company', 'cleaning_company', 'fumigation_company', 'other'].includes(cand.category) ? cand.category : null;
+  const category = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'moving_company', 'cleaning_company', 'fumigation_company', 'interior_decor_company', 'security_company', 'solar_company', 'other'].includes(cand.category) ? cand.category : null;
   const row = {
     name, contact_person: clip(cand.contact_person, 120), category, type: category === 'independent_agent' ? 'agent' : 'agency',
     state: clip(cand.state, 60), city: clip(cand.city, 60), website, website_domain: domain, source_url: sourceUrl, name_key: key,
@@ -364,6 +370,10 @@ module.exports = function mountDiscovery(app, db, deps) {
         const urls = (Array.isArray(b.urls) ? b.urls : []).slice(0, 60);
         if (!urls.length) return res.status(400).json({ error: 'Provide the agency website URLs to read' });
         params.urls = urls; params.cursor = 0;
+      }
+      if (b.service) {
+        if (!ST.SERVICE_KEYS.includes(b.service)) return res.status(400).json({ error: 'Unknown service. Available: ' + ST.SERVICE_KEYS.join(', ') });
+        params.service = b.service;
       }
       params.auto_qualify = b.auto_qualify !== false;
       const row = { adapter: b.adapter, state: clip(b.state, 60), city: clip(b.city, 60), target: ['agency', 'agent', 'both'].includes(b.target) ? b.target : 'agency', params, limit_count: Math.min(Math.max(parseInt(b.limit) || 100, 1), 500), created_by: actorOf(req) };

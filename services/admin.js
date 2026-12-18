@@ -86,10 +86,35 @@ module.exports = function mountAdmin(app, db, core, identity) {
     p.performance = { total_jobs: (perf || []).length, completed: (perf || []).filter(function (x) { return ['COMPLETED', 'SETTLEMENT_PENDING', 'SETTLED'].indexOf(x.status) !== -1; }).length,
       cancelled: (perf || []).filter(function (x) { return x.status === 'CANCELLED'; }).length, disputed: (perf || []).filter(function (x) { return x.status === 'DISPUTED'; }).length };
     p.reviews = reviews || [];
+    const { data: shots } = await db.from('svc_provider_portfolio').select('id, file_path, caption').eq('provider_id', p.id).order('sort', { ascending: true }).limit(40);
+    const shotUrls = (shots || []).length ? await core.signPaths((shots || []).map(function (x) { return x.file_path; }), 900) : {};
+    p.portfolio = (shots || []).map(function (x) { return { id: x.id, caption: x.caption, url: shotUrls[x.file_path] || null }; }).filter(function (x) { return x.url; });
     p.identity_check = (await identityChecks([p]))[p.id];
     const { data: sr } = await db.from('svc_safety_reports').select('id, booking_id, category, status, created_at').eq('reported_user_id', p.user_id).order('created_at', { ascending: false }).limit(50);
     p.safety_reports = { total: (sr || []).length, open: (sr || []).filter(function (r) { return r.status === 'open' || r.status === 'reviewing'; }).length, items: sr || [] };
     res.json(p);
+  }));
+  // Approve or reject one service a provider offers. Only approved services are matched or sent quotation requests.
+  app.post(base + '/providers/:id/services/:code/review', guard, wrap(async function (req, res) {
+    if (!isUuid(req.params.id)) bad(400, 'Invalid id');
+    const decision = req.body.decision;
+    if (['approved', 'rejected', 'pending'].indexOf(decision) === -1) bad(400, 'Choose approve or reject');
+    const note = str(req.body.note, 300);
+    if (decision === 'rejected' && !note) bad(400, 'Give the provider a short reason');
+    const { data: p } = await db.from('svc_providers').select('id, user_id, business_name, full_name').eq('id', req.params.id).maybeSingle();
+    if (!p) bad(404, 'Provider not found');
+    const { data: row } = await db.from('svc_provider_services').update({ approval_status: decision, review_note: note, reviewed_at: new Date().toISOString() }).eq('provider_id', p.id).eq('subcategory_code', req.params.code).select('id').maybeSingle();
+    if (!row) bad(404, 'Service not found');
+    await act(req, 'provider_service_' + decision, 'provider', p.id, { service: req.params.code, note: note });
+    if (decision !== 'pending') await core.notify(p.user_id, 'provider', null, 'provider_service_' + decision, 'Service ' + decision + ': ' + req.params.code.replace(/_/g, ' '), decision === 'approved' ? 'GetHome approved this service. You can now receive requests for it.' : 'GetHome did not approve this service. ' + note, {});
+    res.json({ success: true });
+  }));
+  // Remove an inappropriate work photo.
+  app.delete(base + '/providers/:id/portfolio/:itemId', guard, wrap(async function (req, res) {
+    if (!isUuid(req.params.id) || !isUuid(req.params.itemId)) bad(400, 'Invalid id');
+    await db.from('svc_provider_portfolio').delete().eq('id', req.params.itemId).eq('provider_id', req.params.id);
+    await act(req, 'provider_portfolio_removed', 'provider', req.params.id, { item: req.params.itemId });
+    res.json({ success: true });
   }));
   app.post(base + '/providers/:id/status', guard, wrap(async function (req, res) {
     const status = req.body.status;
@@ -113,6 +138,8 @@ module.exports = function mountAdmin(app, db, core, identity) {
     if (status === 'verified') { patch.verified_at = new Date().toISOString(); patch.verified_by = req.admin.id; }
     if (status !== 'verified') patch.is_online = false;
     await db.from('svc_providers').update(patch).eq('id', p.id);
+    // Verifying a provider approves the services they signed up with; services added later wait for their own approval.
+    if (status === 'verified') await db.from('svc_provider_services').update({ approval_status: 'approved', reviewed_at: new Date().toISOString() }).eq('provider_id', p.id).eq('approval_status', 'pending');
     await act(req, 'provider_' + status, 'provider', p.id, { note: patch.status_note });
     const msg = { verified: 'Your GetHome Services provider account is verified. You can now go online and receive bookings.', rejected: 'Your provider registration was not approved. ' + (patch.status_note || ''),
       suspended: 'Your provider account has been suspended. ' + (patch.status_note || '') + ' Contact GetHome support.', under_review: 'Your documents are being reviewed.', pending: 'Please complete your registration.' }[status];

@@ -164,7 +164,7 @@ function eligibility(provider, booking, ctx) {
   if (provider.category_id !== booking.category_id) return { ok: false, why: 'category' };
   if (provider.status !== 'verified') return { ok: false, why: 'not verified' };
   if (!provider.is_online) return { ok: false, why: 'offline' };
-  const hasService = (provider.services || []).some(function (s) { return s.subcategory_code === booking.subcategory_code && s.active !== false; });
+  const hasService = (provider.services || []).some(function (s) { return s.subcategory_code === booking.subcategory_code && s.active !== false && (s.approval_status === undefined || s.approval_status === 'approved'); });
   if (!hasService) return { ok: false, why: 'service not offered' };
   if (!inWindow(provider, booking)) return { ok: false, why: 'outside availability' };
   if ((provider.jobs_on_date || 0) >= (provider.max_jobs_per_day || 1)) return { ok: false, why: 'fully booked' };
