@@ -263,6 +263,9 @@ registerAdapter({
   async run() { return { items: [], done: true, notes: 'No data provider is configured' }; },
 });
 
+// Optional sources that switch on with an API key (Google Maps, Serper, Apollo, Hunter). See growth/sources.js
+require('./sources')({ registerAdapter, safeFetch, crawlMany, catFor, ST, D });
+
 // ---------- ingestion: one path for every source ----------
 const SOURCE_FOR = { web: 'website_crawl', osm: 'osm', website: 'website_crawl', csv: 'csv_import', manual: 'manual', provider: 'provider' };
 
@@ -343,7 +346,7 @@ module.exports = function mountDiscovery(app, db, deps) {
   const resolver = deps && deps.resolver;
 
   router.get('/outreach/discovery/adapters', edit, (req, res) => {
-    res.json(Object.values(adapters).map((a) => ({ id: a.id, label: a.label, description: a.description, limits: a.limits })));
+    res.json(Object.values(adapters).map((a) => ({ id: a.id, label: a.label, description: a.description, limits: a.limits, needs: a.needs || null, configured: a.configured ? !!a.configured() : true })));
   });
 
   async function dailyRemaining() {
@@ -364,7 +367,7 @@ module.exports = function mountDiscovery(app, db, deps) {
     try {
       const b = req.body || {};
       if (!adapters[b.adapter]) return res.status(400).json({ error: 'Unknown adapter. Available: ' + Object.keys(adapters).join(', ') });
-      if ((b.adapter === 'osm' || b.adapter === 'web') && !clip(b.state, 60) && !clip(b.city, 60)) return res.status(400).json({ error: 'Choose a state or city' });
+      if (b.adapter !== 'website' && b.adapter !== 'provider' && !clip(b.state, 60) && !clip(b.city, 60)) return res.status(400).json({ error: 'Choose a state or city' });
       const params = {};
       if (b.adapter === 'website') {
         const urls = (Array.isArray(b.urls) ? b.urls : []).slice(0, 60);
@@ -405,7 +408,7 @@ module.exports = function mountDiscovery(app, db, deps) {
       await db.from('gx_discovery_jobs').update({ status: 'running', started_at: job.started_at || new Date().toISOString() }).eq('id', job.id);
       let result;
       let knownDomains = [];
-      if (job.adapter === 'web') {
+      if (job.adapter === 'web' || job.adapter === 'serper_web') {
         let kq = db.from('gx_prospects').select('website_domain').order('discovered_at', { ascending: false }).limit(150);
         if (job.state) kq = kq.or(P.stateFilter(job.state));
         knownDomains = ((await kq).data || []).map((r) => r.website_domain).filter(Boolean);

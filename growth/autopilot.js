@@ -112,7 +112,8 @@ module.exports = function mountAutopilot(app, db, deps) {
   async function discoverFor(plan, log, totals) {
     const dayStart = new Date(Date.parse(lagosDay() + 'T00:00:00Z') - LAGOS).toISOString();
     const svc = ST.SERVICES[plan.audience] ? plan.audience : null;
-    const adapters = ['osm', 'web'];
+    // Every source that is switched on (API key present), best data first; the web search and OpenStreetMap always run.
+    const adapters = ['google_places', 'serper_maps', 'apollo', 'serper_web', 'web', 'osm'].filter((id) => discovery.adapters[id] && (!discovery.adapters[id].configured || discovery.adapters[id].configured()));
     for (const adapter of adapters) {
       const { data: jobs } = await db.from('gx_discovery_jobs').select('*').eq('adapter', adapter).gte('created_at', dayStart).order('created_at', { ascending: false }).limit(50);
       let job = (jobs || []).find((j) => j.params && j.params.autopilot === plan.id);
