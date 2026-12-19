@@ -6,7 +6,7 @@
 const D = require('./dedupe');
 const P = require('./places');
 
-const MODEL = process.env.OUTREACH_SEARCH_MODEL || 'claude-opus-5-5';
+const MODEL = process.env.OUTREACH_SEARCH_MODEL || 'claude-haiku-5-5';
 // Property portals, directories and social networks: not an agency's own website, and several forbid scraping.
 const NOT_AGENCY = ['propertypro.ng', 'nigeriapropertycentre.com', 'privateproperty.com.ng', 'jiji.ng', 'jiji.com.gh', 'tolet.com.ng', 'meqasa.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'twitter.com', 'x.com', 'youtube.com', 'tiktok.com', 'wikipedia.org', 'google.com', 'businesslist.com.ng', 'vconnect.com', 'finelib.com', 'yellowpages.net.ng', 'nairaland.com'];
 
@@ -41,7 +41,12 @@ async function defaultCreate(params) {
   const Anthropic = require('@anthropic-ai/sdk');
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 150000, maxRetries: 1 });
   // A model that declines on policy grounds is retried on a fallback model inside the same call.
-  return client.beta.messages.stream(Object.assign({ betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }, params)).finalMessage();
+  try {
+    return await client.beta.messages.stream(Object.assign({ betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }, params)).finalMessage();
+  } catch (e) {
+    if (/credit balance|billing/i.test(String(e && e.message))) throw new Error('The Anthropic account behind web search is out of credit. Top it up in the Anthropic Console (Billing), or use the Google Maps sources, which need no Anthropic credit.');
+    throw e;
+  }
 }
 
 // Returns { sites: [{ url, name, city }], searches }.
@@ -64,7 +69,7 @@ async function searchAgencies({ state, city, target, service, round, exclude, cr
 
   let content = [], response, searches = 0;
   for (let turn = 0; turn < 4; turn++) {
-    response = await send({ model: MODEL, max_tokens: 16000, output_config: { effort: 'low' }, tools, messages });
+    response = await send({ model: MODEL, max_tokens: 16000, tools, messages });
     content = content.concat(response.content || []);
     searches += (response.usage && response.usage.server_tool_use && response.usage.server_tool_use.web_search_requests) || 0;
     if (response.stop_reason !== 'pause_turn') break;
