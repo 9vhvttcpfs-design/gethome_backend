@@ -172,16 +172,10 @@ module.exports = function mountMessaging(app, db, deps) {
   });
 
   // Enrol prospects. Each one must pass the permission gate for the first step's channel, or it is skipped with the reason.
-  router.post('/outreach/campaigns/:id/enroll', manage, async (req, res) => {
-    try {
-      if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
-      const { data: c } = await db.from('gx_recruit_campaigns').select('*').eq('id', req.params.id).maybeSingle();
-      if (!c) return res.status(404).json({ error: 'Not found' });
-      if (!['draft', 'active', 'paused'].includes(c.status)) return res.status(409).json({ error: 'Campaign is ' + c.status });
+  async function enrollCore(c, b, actor) {
       const { data: seq } = await db.from('gx_sequences').select('*').eq('id', c.sequence_id).maybeSingle();
-      if (!seq || !(seq.steps || []).length) return res.status(400).json({ error: 'Campaign has no sequence' });
+      if (!seq || !(seq.steps || []).length) return { code: 400, body: { error: 'Campaign has no sequence' } };
       const channel = seq.steps[0].channel;
-      const b = req.body || {};
       let prospects = [];
       if (Array.isArray(b.prospect_ids) && b.prospect_ids.length) {
         const ids = b.prospect_ids.filter(isUuid).slice(0, 200); const { data } = await db.from('gx_prospects').select('*').in('id', ids); prospects = data || [];
@@ -210,14 +204,23 @@ module.exports = function mountMessaging(app, db, deps) {
         let chosen = null, lastReason = pool.length ? null : 'no_contact';
         for (const ct of pool) { const g = await C.evaluateSend(db, p, ct, channel, settings); if (g.ok) { chosen = ct; break; } lastReason = g.reason; }
         if (!chosen) { skipped[lastReason] = (skipped[lastReason] || 0) + 1; continue; }
-        const { error } = await db.from('gx_sequence_enrollments').insert([{ prospect_id: p.id, campaign_id: c.id, sequence_id: seq.id, contact_id: chosen.id, current_step: 1, status: 'active', next_send_at: now().toISOString(), created_by: actorOf(req) }]);
+        const { error } = await db.from('gx_sequence_enrollments').insert([{ prospect_id: p.id, campaign_id: c.id, sequence_id: seq.id, contact_id: chosen.id, current_step: 1, status: 'active', next_send_at: now().toISOString(), created_by: actor }]);
         if (error) { skipped[error.code === '23505' ? 'already_enrolled' : 'error'] = (skipped[error.code === '23505' ? 'already_enrolled' : 'error'] || 0) + 1; continue; }
         const upd = { campaign_id: c.id }; if (['new', 'qualified', 'permission_obtained'].includes(p.stage)) upd.stage = 'campaign_ready';
         await db.from('gx_prospects').update(upd).eq('id', p.id);
         enrolled++;
       }
-      await audit(req, 'campaign.enroll', 'campaign', c.id, { enrolled, skipped });
-      res.json({ enrolled, skipped });
+      return { code: 200, body: { enrolled, skipped } };
+  }
+  router.post('/outreach/campaigns/:id/enroll', manage, async (req, res) => {
+    try {
+      if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
+      const { data: c } = await db.from('gx_recruit_campaigns').select('*').eq('id', req.params.id).maybeSingle();
+      if (!c) return res.status(404).json({ error: 'Not found' });
+      if (!['draft', 'active', 'paused'].includes(c.status)) return res.status(409).json({ error: 'Campaign is ' + c.status });
+      const r = await enrollCore(c, req.body || {}, actorOf(req));
+      if (r.code === 200) await audit(req, 'campaign.enroll', 'campaign', c.id, r.body);
+      res.status(r.code).json(r.body);
     } catch (e) { fail(res, e, 'enroll'); }
   });
 
@@ -600,6 +603,6 @@ module.exports = function mountMessaging(app, db, deps) {
   });
 
   app.use('/api/growth', router);
-  return { prepareCampaign, processQueue };
+  return { prepareCampaign, processQueue, enrollCore };
 };
 module.exports.verifySvix = verifySvix;

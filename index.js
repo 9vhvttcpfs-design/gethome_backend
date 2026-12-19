@@ -120,8 +120,11 @@ setInterval(lifecycleMail.run, 15 * 60 * 1000);
 require('./growth/outreachAdmin')(app, adminClient);
 // Cold callers: admin adds callers + daily quota; callers sign in at /caller. See growth/callers.js
 require('./growth/callers')(app, adminClient);
-require('./growth/discovery')(app, adminClient);
-require('./growth/messaging')(app, adminClient);
+const discoveryApi = require('./growth/discovery')(app, adminClient);
+const messagingApi = require('./growth/messaging')(app, adminClient);
+// Autopilot: finds prospects and emails them on a schedule. Off until switched on in Admin Tools > Autopilot.
+const autopilot = require('./growth/autopilot')(app, adminClient, { discovery: discoveryApi, messaging: messagingApi, sendAdminEmail });
+setInterval(autopilot.tick, 15 * 60 * 1000);
 require('./growth/whatsapp')(app, adminClient);
 require('./growth/analytics')(app, adminClient, { isAgentSubActive, calcGhaSalary, getGhaSalarySettings, getBillingMonth });
 console.log('adminClient using service key:', !!process.env.SUPABASE_SERVICE_KEY);
@@ -6782,6 +6785,7 @@ body{overflow-wrap:break-word}
       <button id="tabREC">Recruitment</button>
       <button id="tabMKT">Marketing</button>
       <button id="tabCALL">Cold Callers</button>
+      <button id="tabAUTO">Autopilot</button>
     </div></div>
     <div class="group"><button type="button" class="parent" aria-haspopup="true" aria-expanded="false">Email</button><div class="menu">
       <button id="tabCUST">Customer Emails</button>
@@ -6837,7 +6841,7 @@ function markNav(){groups.forEach(function(g){g.classList.toggle('current',!!g.q
 groups.forEach(function(g){g.firstElementChild.onclick=function(e){e.stopPropagation();var open=!g.classList.contains('open');closeMenus();if(open){g.classList.add('open');g.firstElementChild.setAttribute('aria-expanded','true');}};});
 document.addEventListener('click',closeMenus);
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMenus();});
-function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('tabCALL').className=m==='CALL'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST'||m==='CALL')?'none':'';markNav();load();}
+function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('tabCALL').className=m==='CALL'?'active':'';$('tabAUTO').className=m==='AUTO'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST'||m==='CALL'||m==='AUTO')?'none':'';markNav();load();}
 $('tabSA').onclick=function(){setTab('SA');};
 $('tabGHA').onclick=function(){setTab('GHA');};
 $('tabNIN').onclick=function(){setTab('NIN');};
@@ -6851,6 +6855,7 @@ $('tabBULK').onclick=function(){setTab('BULK');};
 $('tabSENT').onclick=function(){setTab('SENT');};
 $('tabCUST').onclick=function(){setTab('CUST');};
 $('tabCALL').onclick=function(){setTab('CALL');};
+$('tabAUTO').onclick=function(){setTab('AUTO');};
 $('filter').oninput=render;
 // Today: who to contact and what to post. Each action here updates the same records as Recruitment and Marketing.
 function waNumber(phone){var n=String(phone||'').replace(/[^0-9]/g,'');if(n.charAt(0)==='0')n='234'+n.slice(1);return n.length>=10?n:'';}
@@ -7040,6 +7045,67 @@ function loadSent(){
   list.appendChild(find);list.appendChild(rows);list.appendChild(info);list.appendChild(more);
   page();
 }
+// Autopilot: switch finding + emailing prospects on, choose who to look for and where, and see what it did.
+function loadAutopilot(){
+  $('listTitle').textContent='Autopilot';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
+  function say(el,t,c){el.className='msg'+(c?' '+c:'');el.textContent=t;}
+  api('/api/growth/autopilot','GET').then(function(d){
+    if(mode!=='AUTO')return;
+    list.textContent='';var cfg=d.config;
+    list.appendChild(mk('div','msg','Autopilot finds new prospects and emails them by itself during your working hours. It uses the same safety rules as manual outreach: no emailing anyone who unsubscribed, bounced or is on the do-not-contact list, plus the daily limits in Permissions and Limits. It does nothing until you switch it on.'));
+    function row(label,el){var r=mk('div');r.style.margin='8px 0';var l=mk('span',null,label+' ');l.style.display='inline-block';l.style.minWidth='210px';r.appendChild(l);r.appendChild(el);list.appendChild(r);return r;}
+    var en=mk('input');en.type='checkbox';en.checked=cfg.enabled;row('Autopilot is on',en);
+    var as=mk('input');as.type='checkbox';as.checked=cfg.auto_send;row('Send emails without my approval',as);
+    list.appendChild(mk('div','msg','Leave this off to review every email first (Outreach, Pending approval). Switch it on only when you are happy with the wording.'+(d.send_ready?'':' Sending also needs API_PUBLIC_URL set on the server.')));
+    var sh=mk('input');sh.type='number';sh.min=0;sh.max=23;sh.value=cfg.start_hour;sh.style.width='70px';
+    var eh=mk('input');eh.type='number';eh.min=1;eh.max=24;eh.value=cfg.end_hour;eh.style.width='70px';
+    var hr=row('Working hours (Lagos, 24h) from',sh);hr.appendChild(mk('span',null,' to '));hr.appendChild(eh);
+    var pr=mk('input');pr.type='number';pr.min=1;pr.max=100;pr.value=cfg.emails_per_run;pr.style.width='70px';row('Most emails per run (every 15 min)',pr);
+    list.appendChild(mk('div',null,'Who to find and email'));
+    var plansBox=mk('div');list.appendChild(plansBox);
+    var plans=(cfg.plans||[]).map(function(p){return Object.assign({},p);});
+    function drawPlans(){
+      plansBox.textContent='';
+      plans.forEach(function(p,i){
+        var r=mk('div');r.style.cssText='border-top:1px solid #eee;padding:6px 0';
+        var a=mk('select');d.audiences.forEach(function(x){var o=mk('option',null,x.label);o.value=x.id;if(x.id===p.audience)o.selected=true;a.appendChild(o);});
+        var st=mk('input');st.placeholder='State (e.g. Lagos)';st.value=p.state||'';st.style.width='150px';
+        var ci=mk('input');ci.placeholder='City (optional)';ci.value=p.city||'';ci.style.width='140px';
+        var n=mk('input');n.type='number';n.min=5;n.max=150;n.value=p.daily_new||30;n.style.width='70px';
+        var act=mk('input');act.type='checkbox';act.checked=p.active!==false;
+        var rm=mk('button','sec','Remove');
+        a.onchange=function(){p.audience=a.value;};st.oninput=function(){p.state=st.value;};ci.oninput=function(){p.city=ci.value;};n.oninput=function(){p.daily_new=Number(n.value);};act.onchange=function(){p.active=act.checked;};
+        rm.onclick=function(){plans.splice(i,1);drawPlans();};
+        [a,st,ci].forEach(function(e){e.style.marginRight='6px';r.appendChild(e);});
+        r.appendChild(mk('span',null,'new per day '));r.appendChild(n);r.appendChild(mk('span',null,' active '));r.appendChild(act);r.appendChild(mk('span',null,' '));r.appendChild(rm);
+        plansBox.appendChild(r);
+      });
+      if(!plans.length)plansBox.appendChild(mk('div','msg','No plans yet. Add one, for example Movers in Lagos.'));
+    }
+    drawPlans();
+    var addP=mk('button','sec','Add a plan');addP.onclick=function(){plans.push({audience:d.audiences[0].id,state:'',city:'',daily_new:30,active:true,id:null});drawPlans();};
+    list.appendChild(addP);
+    var bar=mk('div');bar.style.margin='12px 0';
+    var save=mk('button',null,'Save settings'),run=mk('button','sec','Run one cycle now'),m=mk('span','msg');
+    save.style.marginRight=run.style.marginRight='8px';
+    function body(){return {enabled:en.checked,auto_send:as.checked,start_hour:Number(sh.value),end_hour:Number(eh.value),emails_per_run:Number(pr.value),plans:plans};}
+    save.onclick=function(){
+      if(en.checked&&as.checked&&!confirm('Autopilot will email prospects without asking you first. Continue?'))return;
+      save.disabled=true;api('/api/growth/autopilot','PUT',body()).then(function(){say(m,'Saved.','ok');loadAutopilot();}).catch(function(e){save.disabled=false;say(m,e.message,'err');});};
+    run.onclick=function(){run.disabled=true;say(m,'Running, this can take a minute...');
+      api('/api/growth/autopilot','PUT',body()).then(function(){return api('/api/growth/autopilot/run','POST');}).then(function(r){say(m,r.error?r.error:'Done.',r.error?'err':'ok');loadAutopilot();}).catch(function(e){run.disabled=false;say(m,e.message,'err');});};
+    bar.appendChild(save);bar.appendChild(run);bar.appendChild(m);list.appendChild(bar);
+    var t=d.day_totals||{};
+    list.appendChild(mk('div',null,'Today: '+(t.found||0)+' prospects found, '+(t.enrolled||0)+' queued, '+(t.prepared||0)+' emails prepared, '+(t.sent||0)+' sent, '+(t.blocked||0)+' blocked, '+(t.failed||0)+' failed'));
+    list.appendChild(mk('div',null,'Recent runs'));
+    if(!d.runs.length)list.appendChild(mk('div','msg','Nothing has run yet.'));
+    d.runs.forEach(function(r){var b=mk('div');b.style.cssText='border-top:1px dashed #e2e8f0;padding:6px 0;font-size:13px';
+      b.appendChild(mk('div',null,new Date(r.at).toLocaleString()+' ('+r.by+')'));
+      (r.log||[]).forEach(function(l){b.appendChild(mk('div','msg',l));});
+      if(!(r.log||[]).length)b.appendChild(mk('div','msg','Nothing to do.'));
+      list.appendChild(b);});
+  }).catch(function(e){list.textContent=e.message;});
+}
 // Cold callers: add callers, set each one's daily quota, see who finished today and read their call records.
 function loadCallers(){
   $('listTitle').textContent='Cold Callers';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
@@ -7194,6 +7260,7 @@ function loadCustomers(){
 }
 function load(){
   if(mode==='CALL')return loadCallers();
+  if(mode==='AUTO')return loadAutopilot();
   if(mode==='CUST')return loadCustomers();
   if(mode==='SENT')return loadSent();
   if(mode==='BULK')return loadBulk();

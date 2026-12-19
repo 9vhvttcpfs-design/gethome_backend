@@ -391,16 +391,17 @@ module.exports = function mountDiscovery(app, db, deps) {
     res.json({ success: true });
   });
 
-  router.post('/outreach/discovery/jobs/:id/run', manage, limiter(60 * 1000, 10), async (req, res) => {
+  // Shared by the admin button and Autopilot. Returns { code, body }.
+  async function runJob(jobId, actor) {
     try {
-      if (!isUuid(req.params.id)) return res.status(400).json({ error: 'Invalid id' });
-      const { data: job } = await db.from('gx_discovery_jobs').select('*').eq('id', req.params.id).maybeSingle();
-      if (!job) return res.status(404).json({ error: 'Job not found' });
-      if (!['queued', 'running'].includes(job.status)) return res.status(409).json({ error: 'Job is ' + job.status });
+      if (!isUuid(jobId)) return { code: 400, body: { error: 'Invalid id' } };
+      const { data: job } = await db.from('gx_discovery_jobs').select('*').eq('id', jobId).maybeSingle();
+      if (!job) return { code: 404, body: { error: 'Job not found' } };
+      if (!['queued', 'running'].includes(job.status)) return { code: 409, body: { error: 'Job is ' + job.status } };
       const adapter = adapters[job.adapter];
-      if (!adapter) return res.status(400).json({ error: 'Adapter no longer available' });
+      if (!adapter) return { code: 400, body: { error: 'Adapter no longer available' } };
       const daily = await dailyRemaining();
-      if (daily.remaining <= 0) return res.status(429).json({ error: 'Daily discovery limit reached (' + daily.limit + '). Change it in Permissions & Limits.' });
+      if (daily.remaining <= 0) return { code: 429, body: { error: 'Daily discovery limit reached (' + daily.limit + '). Change it in Permissions & Limits.' } };
       await db.from('gx_discovery_jobs').update({ status: 'running', started_at: job.started_at || new Date().toISOString() }).eq('id', job.id);
       let result;
       let knownDomains = [];
@@ -413,13 +414,13 @@ module.exports = function mountDiscovery(app, db, deps) {
         result = await adapter.run({ knownDomains, search: deps && deps.search, state: job.state, city: job.city, target: job.target, limit: job.limit_count, params: job.params || {}, net: deps && deps.net, overpassUrl: deps && deps.overpassUrl, sleep: deps && deps.sleep });
       } catch (e) {
         await db.from('gx_discovery_jobs').update({ status: 'failed', error: String(e.message).slice(0, 500), finished_at: new Date().toISOString() }).eq('id', job.id);
-        return res.status(502).json({ error: 'Source failed: ' + e.message });
+        return { code: 502, body: { error: 'Source failed: ' + e.message } };
       }
       const cap = Math.min(job.limit_count - job.inserted_count, daily.remaining);
       let inserted = 0, duplicates = 0, invalid = 0; const newIds = [];
       for (const item of result.items) {
         if (inserted >= cap) break;
-        const r = await ingestCandidate(db, item, { adapter: job.adapter, adapterLabel: adapter.label, jobId: job.id, actor: actorOf(req), autoQualify: (job.params || {}).auto_qualify !== false });
+        const r = await ingestCandidate(db, item, { adapter: job.adapter, adapterLabel: adapter.label, jobId: job.id, actor, autoQualify: (job.params || {}).auto_qualify !== false });
         if (r.status === 'inserted') { inserted++; newIds.push(r.id); } else if (r.status === 'duplicate') duplicates++; else invalid++;
       }
       let verified = { checked: 0, invalid: 0 };
@@ -430,10 +431,16 @@ module.exports = function mountDiscovery(app, db, deps) {
         status: done ? 'completed' : 'running', params, found_count: (job.found_count || 0) + result.items.length, inserted_count: (job.inserted_count || 0) + inserted,
         duplicate_count: (job.duplicate_count || 0) + duplicates, finished_at: done ? new Date().toISOString() : null, error: result.notes ? String(result.notes).slice(0, 500) : null,
       }).eq('id', job.id);
-      await audit(req, 'discovery.job.run', job.id, { found: result.items.length, inserted, duplicates, invalid });
-      res.json({ found: result.items.length, inserted, duplicates, invalid, email_domains_checked: verified.checked, email_domains_invalid: verified.invalid, done, notes: result.notes || null });
-    } catch (e) { console.error('[discovery/run]', e.message); res.status(500).json({ error: 'Job failed' }); }
+      try { await db.from('gx_audit_log').insert([{ actor, actor_role: 'system', action: 'discovery.job.run', entity: 'discovery', entity_id: String(job.id), details: { found: result.items.length, inserted, duplicates, invalid } }]); } catch (e) { /* audit is best effort */ }
+      return { code: 200, body: { found: result.items.length, inserted, duplicates, invalid, email_domains_checked: verified.checked, email_domains_invalid: verified.invalid, done, notes: result.notes || null } };
+    } catch (e) { console.error('[discovery/run]', e.message); return { code: 500, body: { error: 'Job failed' } }; }
+  }
+  router.post('/outreach/discovery/jobs/:id/run', manage, limiter(60 * 1000, 10), async (req, res) => {
+    const r = await runJob(req.params.id, actorOf(req));
+    res.status(r.code).json(r.body);
   });
+
+
 
   // CSV rows (parsed in the browser). Same ingestion path; the importer states how the data was obtained.
   router.post('/outreach/discovery/import', edit, limiter(10 * 60 * 1000, 10), async (req, res) => {
@@ -465,6 +472,6 @@ module.exports = function mountDiscovery(app, db, deps) {
   });
 
   app.use('/api/growth', router);
-  return { adapters, ingestCandidate, verifyProspectContacts };
+  return { adapters, ingestCandidate, verifyProspectContacts, runJob, dailyRemaining };
 };
 Object.assign(module.exports, { helpers: { parseRobots, extractFromHtml, assertPublicUrl, safeFetch, isPrivateIp, ingestCandidate, mxOk, verifyProspectContacts, adapters } });
