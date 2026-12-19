@@ -1,9 +1,8 @@
 // AI assistant "speak to a human" routing.
 // Who should the customer be sent to for a given location?
 //   1. the active Service Agent (SA) covering that location,
-//   2. the agent who listed the property being discussed (opts.agentId), so "speak to an agent" reaches a real person,
-//   3. the GHA covering that location,
-//   4. otherwise GetHome Realestate's own WhatsApp number (09130649368).
+//   2. the GHA covering that location,
+//   3. otherwise GetHome Realestate's own WhatsApp number (09130649368).
 // SAs who are inactive/closed, or have no phone/WhatsApp number on file, are skipped.
 'use strict';
 const { cityOf } = require('./cityAreas');
@@ -49,20 +48,16 @@ module.exports = function createHandoff(db, formatWaNumber) {
       if (sa) return build('SA', sa);
     }
 
-    // 2) the agent who listed the property the customer was looking at
-    if (opts.agentId) {
-      const { data: ag } = await db.from('agents').select('*').eq('id', opts.agentId).maybeSingle();
-      if (ag && isLive(ag) && numberOf(ag)) return build('AGENT', ag);
-    }
+    // Listing agents never receive AI handoffs: customers are sent to GetHome staff only.
 
-    // 3) the GHA covering the location
+    // 2) the GHA covering the location
     if (tokens.length) {
       const { data: ghas } = await db.from('gha_agents').select('*');
       const gha = (ghas || []).filter(isLive).find((g) => matches(g.location) && numberOf(g));
       if (gha) return build('GHA', gha);
     }
 
-    // 4) GetHome Realestate's own number
+    // 3) GetHome Realestate's own number
     const fallback = GETHOME_NUMBER;
     const digits = formatWaNumber(fallback);
     return { role: 'GETHOME', id: null, name: 'GetHome Support', code: null, whatsapp: digits, wa_link: 'https://wa.me/' + digits + '?text=' + encodeURIComponent(hello) };

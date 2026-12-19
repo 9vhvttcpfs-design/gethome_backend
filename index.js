@@ -16951,7 +16951,7 @@ async function handleHumanHandoff(conversation, requirements, conversationText, 
 
     // Tell the person the customer is being sent to (SA, listing agent or GHA). When it goes to GetHome's own line there is
     // nobody to notify in the app, so the admin is no longer spammed with a "no SA found" message for every chat.
-    if (!alreadyHandedOff && contact.id && ['SA', 'AGENT', 'GHA'].indexOf(contact.role) !== -1) {
+    if (!alreadyHandedOff && contact.id && ['SA', 'GHA'].indexOf(contact.role) !== -1) {
       await adminClient.from('notifications').insert([{
         recipient_type: contact.role, recipient_id: contact.id, type: 'ai_handoff',
         title: title,
