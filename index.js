@@ -12319,6 +12319,12 @@ app.get('/api/admin/staff-kpis', async (req, res) => {
     }
     var ghaSubMap = countSubs(ghaSubRows.data, 'gha_id');
     var saSubMap = countSubs(saSubRows.data, 'sa_id');
+    // GHAs are measured on onboarded agents (approved and linked to them), not on subscribers.
+    var ghaPaySettings = await getGhaSalarySettings();
+    var ghaOnboardedMap = await ghaQualifiedByMonth(month);
+    const { data: ghaJoinRows } = await adminClient.from('gha_agents').select('id, created_at');
+    var ghaJoinMap = {};
+    (ghaJoinRows || []).forEach(function(g) { ghaJoinMap[g.id] = g.created_at; });
 
     // Merge staff lists with their KPI data
     const saList = (sas || []).map(function(sa) {
@@ -12344,8 +12350,10 @@ app.get('/api/admin/staff-kpis', async (req, res) => {
     const ghaList = (ghas || []).map(function(gha) {
       var kpi = (kpis || []).find(function(k) { return k.staff_id === gha.id; }) || {};
       return Object.assign({}, gha, {
-        subscribing_agents: ghaSubMap[gha.id] ? ghaSubMap[gha.id].size : 0,
-        monthly_target: ghaTargetVal,
+        subscribing_agents: ghaOnboardedMap[gha.id] || 0,
+        onboarded_agents: ghaOnboardedMap[gha.id] || 0,
+        is_first_month: isGhaFirstMonth(ghaJoinMap[gha.id], month),
+        monthly_target: isGhaFirstMonth(ghaJoinMap[gha.id], month) ? ghaPaySettings.first_month_target : ghaPaySettings.target,
         staff_type: 'GHA',
         staff_code: gha.gha_code,
         staff_name: gha.full_name,
