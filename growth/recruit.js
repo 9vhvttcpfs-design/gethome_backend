@@ -171,7 +171,7 @@ module.exports = function mountRecruit(app, db, helpers) {
     const consent = CONSENT.includes(b.consent_basis) ? b.consent_basis : (defaults && defaults.consent_basis);
     if (!consent) return { error: 'consent_basis required (' + CONSENT.join(', ') + ')' };
     const row = {
-      type: b.type === 'agency' ? 'agency' : 'agent', name: clip(b.name, 120), agency_name: clip(b.agency_name, 160),
+      type: crm.type === 'SA' ? 'gha' : (b.type === 'agency' ? 'agency' : (b.type === 'gha' && crm.type === 'ADMIN' ? 'gha' : 'agent')), name: clip(b.name, 120), agency_name: clip(b.agency_name, 160),
       phone, email, state: clip(b.state, 60), city: clip(b.city, 60),
       source: SOURCES.includes(b.source) ? b.source : ((defaults && defaults.source) || 'manual'),
       campaign_id: isUuid(b.campaign_id) ? b.campaign_id : ((defaults && defaults.campaign_id) || null),
@@ -190,7 +190,7 @@ module.exports = function mountRecruit(app, db, helpers) {
       if (built.error) return res.status(400).json({ error: built.error });
       const { row } = built;
       // Already a registered GetHome user?
-      if (row.email) { const { data: prof } = await db.from('profiles').select('id').ilike('email', row.email).maybeSingle(); if (prof) { row.profile_id = prof.id; row.stage = 'applied'; row.applied_at = new Date().toISOString(); } }
+      if (row.type !== 'gha' && row.email) { const { data: prof } = await db.from('profiles').select('id').ilike('email', row.email).maybeSingle(); if (prof) { row.profile_id = prof.id; row.stage = 'applied'; row.applied_at = new Date().toISOString(); } }
       const { data, error } = await db.from('gx_prospects').insert([row]).select().single();
       if (error) {
         if (error.code === '23505') return res.status(409).json({ error: 'A prospect with this phone or email already exists.' });
@@ -251,7 +251,10 @@ module.exports = function mountRecruit(app, db, helpers) {
       let q = db.from('gx_prospects').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(offset, offset + limit - 1);
       if (req.crm.type !== 'ADMIN') q = q.eq('owner_type', req.crm.type).eq('owner_id', req.crm.id);
       if (STAGES.includes(req.query.stage)) q = q.eq('stage', req.query.stage);
-      if (['agent', 'agency'].includes(req.query.type)) q = q.eq('type', req.query.type);
+      // SAs recruit GHAs; GHAs recruit agents and agencies.
+      if (req.crm.type === 'SA') q = q.eq('type', 'gha');
+      else if (req.crm.type === 'GHA') q = q.neq('type', 'gha');
+      else if (['agent', 'agency', 'gha'].includes(req.query.type)) q = q.eq('type', req.query.type);
       if (isUuid(req.query.campaign_id)) q = q.eq('campaign_id', req.query.campaign_id);
       if (req.query.state) q = q.ilike('state', String(req.query.state).replace(/[^\w ]/g, '').slice(0, 60));
       if (req.query.due === 'true') q = q.lte('next_follow_up', new Date().toISOString()).not('stage', 'in', '(subscribed,lost)');

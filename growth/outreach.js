@@ -18,6 +18,15 @@ function buildMessage(p, channel, template, ctx) {
   const params = new URLSearchParams({ utm_source: 'recruit', utm_medium: channel, utm_campaign: slug(ctx.campaignName) || 'direct_outreach' });
   if (ctx.ghaCode) params.set('ref', ctx.ghaCode);
   const link = SITE + '/?' + params.toString();
+  if (p.type === 'gha') {
+    const hi = 'Hello ' + (p.name || 'Sir/Madam') + ',';
+    const loc = p.city || p.state ? ' in ' + [p.city, p.state].filter(Boolean).join(', ') : '';
+    const text = template === 'followup'
+      ? [hi, '', 'Following up on my earlier note about becoming a GHA with GetHome' + loc + '. If you are interested, just reply to this message and I will explain how it works.'].join('\n')
+      : [hi, '', 'I am reaching out from GetHome Realestate Ltd. We are looking for reliable people' + loc + ' to join us as a GHA: you onboard and verify real estate agents, earn a monthly salary plus a bonus for every agent you onboard, and commission on their subscriptions.', '', 'If you are interested, reply to this message and I will explain the next steps.'].join('\n');
+    const wa0 = Dd.normPhone(ctx.waNumber);
+    return { subject: template === 'followup' ? 'Following up: become a GHA with GetHome' : 'Invitation to join GetHome as a GHA', text: text + (wa0 ? '\n\nYou can also message us on WhatsApp: https://wa.me/' + wa0 : ''), link: SITE };
+  }
   const who = p.type === 'agency' ? 'agencies' : 'agents';
   const hello = 'Hello ' + (p.name || (p.type === 'agency' ? (p.agency_name || 'Sir/Madam') : 'Sir/Madam')) + ',';
   const where = p.city || p.state ? ' in ' + [p.city, p.state].filter(Boolean).join(', ') : '';
