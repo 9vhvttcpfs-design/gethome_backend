@@ -125,6 +125,9 @@ const messagingApi = require('./growth/messaging')(app, adminClient);
 // Autopilot: finds prospects and emails them on a schedule. Off until switched on in Admin Tools > Autopilot.
 const autopilot = require('./growth/autopilot')(app, adminClient, { discovery: discoveryApi, messaging: messagingApi, sendAdminEmail });
 setInterval(autopilot.tick, 15 * 60 * 1000);
+// Daily social posts (one poster + caption per platform, in the GetHome style). Off until switched on in Admin Tools > Daily Posts.
+const dailyPosts = require('./growth/dailyPosts')(app, adminClient, { sendAdminEmail });
+setInterval(dailyPosts.tick, 30 * 60 * 1000);
 require('./growth/whatsapp')(app, adminClient);
 require('./growth/analytics')(app, adminClient, { isAgentSubActive, calcGhaSalary, getGhaSalarySettings, ghaQualifiedByMonth, isGhaFirstMonth, getBillingMonth });
 console.log('adminClient using service key:', !!process.env.SUPABASE_SERVICE_KEY);
@@ -6812,6 +6815,7 @@ body{overflow-wrap:break-word}
       <button id="tabMKT">Marketing</button>
       <button id="tabCALL">Cold Callers</button>
       <button id="tabAUTO">Autopilot</button>
+      <button id="tabDAILY">Daily Posts</button>
     </div></div>
     <div class="group"><button type="button" class="parent" aria-haspopup="true" aria-expanded="false">Email</button><div class="menu">
       <button id="tabCUST">Customer Emails</button>
@@ -6867,7 +6871,7 @@ function markNav(){groups.forEach(function(g){g.classList.toggle('current',!!g.q
 groups.forEach(function(g){g.firstElementChild.onclick=function(e){e.stopPropagation();var open=!g.classList.contains('open');closeMenus();if(open){g.classList.add('open');g.firstElementChild.setAttribute('aria-expanded','true');}};});
 document.addEventListener('click',closeMenus);
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMenus();});
-function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('tabCALL').className=m==='CALL'?'active':'';$('tabAUTO').className=m==='AUTO'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST'||m==='CALL'||m==='AUTO')?'none':'';markNav();load();}
+function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('tabCALL').className=m==='CALL'?'active':'';$('tabAUTO').className=m==='AUTO'?'active':'';$('tabDAILY').className=m==='DAILY'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST'||m==='CALL'||m==='AUTO'||m==='DAILY')?'none':'';markNav();load();}
 $('tabSA').onclick=function(){setTab('SA');};
 $('tabGHA').onclick=function(){setTab('GHA');};
 $('tabNIN').onclick=function(){setTab('NIN');};
@@ -6882,6 +6886,7 @@ $('tabSENT').onclick=function(){setTab('SENT');};
 $('tabCUST').onclick=function(){setTab('CUST');};
 $('tabCALL').onclick=function(){setTab('CALL');};
 $('tabAUTO').onclick=function(){setTab('AUTO');};
+$('tabDAILY').onclick=function(){setTab('DAILY');};
 $('filter').oninput=render;
 // Today: who to contact and what to post. Each action here updates the same records as Recruitment and Marketing.
 function waNumber(phone){var n=String(phone||'').replace(/[^0-9]/g,'');if(n.charAt(0)==='0')n='234'+n.slice(1);return n.length>=10?n:'';}
@@ -7070,6 +7075,141 @@ function loadSent(){
   more.onclick=page;
   list.appendChild(find);list.appendChild(rows);list.appendChild(info);list.appendChild(more);
   page();
+}
+// Daily posts: one branded poster plus caption per platform every day, drawn here with the real logo. Post it, then tap Posted.
+var DP_IMG={};
+function dpImage(url){
+  if(!url)return Promise.resolve(null);
+  if(DP_IMG[url])return DP_IMG[url];
+  DP_IMG[url]=new Promise(function(res){var i=new Image();i.crossOrigin='anonymous';i.onload=function(){res(i);};i.onerror=function(){res(null);};i.src=url;});
+  return DP_IMG[url];
+}
+var DP_ICON={house:'\\uD83C\\uDFE0',shield:'\\uD83D\\uDEE1\\uFE0F',chart:'\\uD83D\\uDCC8',hands:'\\uD83E\\uDD1D'};
+function dpPoster(spec,brand){
+  var heroUrl=(spec.hero!=null&&brand.heroes&&brand.heroes[spec.hero])||null;
+  return Promise.all([dpImage(brand.logo_url),dpImage(heroUrl)]).then(function(r){
+    var logo=r[0],hero=r[1],W=1080,H=spec.tall?1920:1350,off=spec.tall?285:0;
+    var c=document.createElement('canvas');c.width=W;c.height=H;var x=c.getContext('2d');
+    var F='"Plus Jakarta Sans","Segoe UI",Roboto,Helvetica,Arial,sans-serif';
+    function font(w,s,it){x.font=(it?'italic ':'')+w+' '+s+'px '+F;}
+    var G='#16a34a',DG='#0b3d24',DK='#0a2f1c';
+    var bg=x.createLinearGradient(0,0,0,H);bg.addColorStop(0,'#e8f6ee');bg.addColorStop(0.5,'#ffffff');bg.addColorStop(1,'#f1faf4');x.fillStyle=bg;x.fillRect(0,0,W,H);
+    var glow=x.createRadialGradient(W*0.78,off+160,20,W*0.78,off+160,520);glow.addColorStop(0,'rgba(186,230,253,0.55)');glow.addColorStop(1,'rgba(255,255,255,0)');x.fillStyle=glow;x.fillRect(0,0,W,H);
+    x.save();x.translate(0,off);
+    // hero photo on the right, faded into the background on its left edge
+    if(hero){
+      var hc=document.createElement('canvas');hc.width=640;hc.height=900;var hx=hc.getContext('2d');
+      var s=Math.max(640/hero.width,900/hero.height);hx.drawImage(hero,(640-hero.width*s)/2,(900-hero.height*s)/2,hero.width*s,hero.height*s);
+      hx.globalCompositeOperation='destination-in';var m=hx.createLinearGradient(0,0,640,0);m.addColorStop(0,'rgba(0,0,0,0)');m.addColorStop(0.35,'rgba(0,0,0,1)');hx.fillStyle=m;hx.fillRect(0,0,640,900);
+      x.drawImage(hc,440,40);
+    }else{x.fillStyle='rgba(22,163,74,0.10)';x.beginPath();x.arc(W-150,380,330,0,Math.PI*2);x.fill();}
+    // logo (the uploaded file, never redrawn)
+    if(logo){var ls=Math.min(430/logo.width,150/logo.height);x.drawImage(logo,60,40,logo.width*ls,logo.height*ls);}
+    else{font('900',64);x.fillStyle=DG;x.fillText('GetHome',60,110);font('600',24);x.fillStyle='#475569';x.fillText('Upload your logo in the Brand kit',60,150);}
+    if(spec.slogan){font('600',30,true);x.fillStyle=DG;x.fillText(spec.slogan,70,222);}
+    // headline block
+    x.textBaseline='alphabetic';
+    font('900',92);x.fillStyle=DK;x.fillText(spec.headline,60,330);
+    font('900',86);var hw=x.measureText(spec.highlight).width;roundBox(x,40,355,hw+60,112,32,G);x.fillStyle='#ffffff';x.fillText(spec.highlight,70,440);
+    font('900',92);x.fillStyle=DK;x.fillText(spec.headline2,60,565);
+    var uw=x.measureText(spec.headline2).width;x.strokeStyle=G;x.lineWidth=7;x.lineCap='round';x.beginPath();x.moveTo(60,585);x.quadraticCurveTo(60+uw/2,599,60+uw,581);x.stroke();
+    // sub line or offer card
+    if(spec.offer){
+      font('600',34);x.fillStyle='#14532d';wrapLines(x,spec.sub,560,3).forEach(function(l,i){x.fillText(l,60,646+i*42);});
+      roundBox(x,36,752,620,200,30,'#ffffff');x.strokeStyle=G;x.lineWidth=4;x.stroke();
+      font('400',110);x.fillStyle='#000';x.fillText('\\uD83C\\uDF81',56,890);
+      font('800',38);x.fillStyle=DK;x.fillText('Get',205,812);var gw=x.measureText('Get ').width;
+      font('900',62);var ol=wrapLines(x,spec.offer.big,420-gw,2);ol.forEach(function(l,i){x.fillText(l,205+(i===0?gw:0),812+i*64);});
+      var py=812+(ol.length-1)*64+20;font('800',34);var pw=x.measureText(spec.offer.small).width;roundBox(x,205,py,pw+64,58,29,'#facc15');x.fillStyle=DK;x.fillText(spec.offer.small,237,py+41);
+    }else{
+      roundBox(x,36,700,640,250,30,'#ffffff');x.strokeStyle=G;x.lineWidth=4;x.stroke();
+      font('700',42);x.fillStyle='#14532d';wrapLines(x,spec.sub,560,4).forEach(function(l,i){x.fillText(l,70,775+i*58);});
+    }
+    // four benefits
+    var bw=(W-80)/4;
+    for(var i=0;i<4;i++){var b=spec.benefits[i];if(!b)continue;var cx=40+bw*i+bw/2;
+      x.fillStyle='#ecfdf3';x.beginPath();x.arc(cx,1020,46,0,Math.PI*2);x.fill();x.strokeStyle=G;x.lineWidth=4;x.stroke();
+      font('400',46);x.fillStyle='#000';x.textAlign='center';x.fillText(DP_ICON[b.icon]||'\\u2714',cx,1036);
+      font('800',24);x.fillStyle=DG;wrapLines(x,b.label,bw-16,2).forEach(function(l,k){x.fillText(l,cx,1102+k*28);});x.textAlign='left';
+      if(i>0){x.strokeStyle='#cbd5e1';x.lineWidth=2;x.beginPath();x.moveTo(40+bw*i,980);x.lineTo(40+bw*i,1125);x.stroke();}
+    }
+    x.restore();
+    // footer band first, then the call-to-action straddling its top edge
+    var fy=off+1235;x.fillStyle=DK;x.fillRect(0,fy,W,H-fy);
+    x.textAlign='center';font('800',40);x.fillStyle='#ffffff';x.fillText(spec.website+'   |   '+spec.whatsapp,W/2,fy+(spec.tall?86:68));
+    if(spec.tagline){font('500',27,true);x.fillStyle='#bbf7d0';x.fillText(spec.tagline,W/2,fy+(spec.tall?130:104));}
+    x.save();x.translate(0,off);
+    font('900',44);var cw=x.measureText(spec.cta).width+150;roundBox(x,(W-cw)/2,1160,cw,86,43,G);x.strokeStyle='#ffffff';x.lineWidth=6;x.stroke();x.fillStyle='#fff';x.textAlign='center';x.fillText('\\u279C  '+spec.cta,W/2,1218);x.textAlign='left';
+    x.restore();
+    return c;
+  });
+}
+function dpBlob(c){return new Promise(function(res,rej){try{c.toBlob(function(b){b?res(b):rej(new Error('Could not make the image'));},'image/jpeg',0.92);}catch(e){rej(new Error('The browser blocked saving the image (logo or photo is from another site). Re-upload them in the Brand kit.'));}});}
+function loadDaily(){
+  $('listTitle').textContent='Daily Posts';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
+  function say(el,t,c){el.className='msg'+(c?' '+c:'');el.textContent=t;}
+  Promise.all([api('/api/growth/marketing/daily','GET'),api('/api/growth/marketing/social/accounts','GET').catch(function(){return null;})]).then(function(rr){
+    if(mode!=='DAILY')return;
+    var d=rr[0],acc=rr[1],cfg=d.config,brand=d.brand;list.textContent='';
+    list.appendChild(mk('div','msg','Every day the system makes one ready-to-post poster and caption for each platform you switch on, in the GetHome style, using your real logo. Post it on the platform, then tap Posted so it is recorded. '+(d.ai?'AI freshens the wording within strict rules.':'AI is not configured, so the approved wording library is used.')));
+    // ---- settings ----
+    var set=mk('div');set.style.cssText='border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:8px 0';
+    var en=mk('input');en.type='checkbox';en.checked=cfg.enabled;var enl=mk('label');enl.appendChild(en);enl.appendChild(document.createTextNode(' Make posts automatically every day'));set.appendChild(enl);
+    var hr=mk('input');hr.type='number';hr.min=0;hr.max=22;hr.value=cfg.hour;hr.style.cssText='width:70px;margin:0 6px';var hl=mk('div');hl.style.margin='6px 0';hl.appendChild(document.createTextNode('Make them at (Lagos hour, 24h): '));hl.appendChild(hr);set.appendChild(hl);
+    set.appendChild(mk('div',null,'Platforms'));var pc={};d.platforms.forEach(function(p){var c=mk('input');c.type='checkbox';c.checked=cfg.platforms.indexOf(p)!==-1;pc[p]=c;var l=mk('label',null,' '+p+'   ');l.insertBefore(c,l.firstChild);set.appendChild(l);});
+    set.appendChild(mk('div',null,'Themes (they rotate, so each platform gets a different one each day)'));var tc={};d.themes.forEach(function(t){var c=mk('input');c.type='checkbox';c.checked=cfg.themes.indexOf(t.id)!==-1;tc[t.id]=c;var l=mk('label',null,' '+t.label);l.style.display='block';l.insertBefore(c,l.firstChild);set.appendChild(l);});
+    function tf(label,key,w){var i=mk('input');i.value=cfg[key]||'';i.style.cssText='width:'+(w||'260px')+';margin:3px 6px 3px 0';var r=mk('div');r.appendChild(mk('span',null,label+' '));r.appendChild(i);set.appendChild(r);return i;}
+    var f1=tf('Agent offer (as it appears on posters)','agent_offer'),f2=tf('Small line under the offer','agent_offer_small'),f3=tf('WhatsApp number','whatsapp'),f4=tf('Website','website'),f5=tf('Tagline','tagline','340px'),f6=tf('Slogan under the logo','slogan');
+    var sv=mk('button',null,'Save settings'),sm=mk('span','msg');sv.style.marginRight='8px';
+    function cfgBody(){var ps=d.platforms.filter(function(p){return pc[p].checked;}),ts=d.themes.map(function(t){return t.id;}).filter(function(t){return tc[t].checked;});return {enabled:en.checked,hour:Number(hr.value),platforms:ps,themes:ts,agent_offer:f1.value,agent_offer_small:f2.value,whatsapp:f3.value,website:f4.value,tagline:f5.value,slogan:f6.value};}
+    sv.onclick=function(){sv.disabled=true;api('/api/growth/marketing/daily','PUT',cfgBody()).then(function(){say(sm,'Saved.','ok');loadDaily();}).catch(function(e){sv.disabled=false;say(sm,e.message,'err');});};
+    var mkNow=mk('button','sec','Make today\\'s posts now');mkNow.onclick=function(){mkNow.disabled=true;say(sm,'Making...');api('/api/growth/marketing/daily','PUT',cfgBody()).then(function(){return api('/api/growth/marketing/daily/run','POST',{});}).then(function(r){say(sm,r.created?r.created+' post(s) made.':(r.note||'Today\\'s posts already exist. Use Another version on a post.'),'ok');loadDaily();}).catch(function(e){mkNow.disabled=false;say(sm,e.message,'err');});};
+    set.appendChild(sv);set.appendChild(mkNow);set.appendChild(sm);list.appendChild(set);
+    // ---- brand kit ----
+    var kit=mk('div');kit.style.cssText='border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:8px 0';
+    kit.appendChild(mk('div',null,'Brand kit'));kit.appendChild(mk('div','msg','Upload your real logo once (PNG with a clear background is best). Every poster uses this exact file. Add photos of people or buildings (portrait, 4:5 works best) to appear on the right side of posters. Add example posters you like with a note on what makes them right; the system follows the notes when it writes words.'));
+    var bk={logo_url:brand.logo_url,heroes:(brand.heroes||[]).slice(),examples:(brand.examples||[]).slice()},km=mk('span','msg');
+    function saveKit(){return api('/api/growth/marketing/daily/brand','PUT',bk).then(function(){say(km,'Saved.','ok');return loadDaily();}).catch(function(e){say(km,e.message,'err');});}
+    function up(label,onUrl){var i=mk('input');i.type='file';i.accept='image/png,image/jpeg,image/webp';i.style.cssText='width:auto;margin:4px 8px 4px 0';i.onchange=function(){if(!i.files||!i.files[0])return;say(km,'Uploading...');uploadMedia(i.files[0]).then(function(m){onUrl(m.url);return saveKit();}).catch(function(e){say(km,e.message,'err');});};var r=mk('div');r.appendChild(mk('span',null,label+' '));r.appendChild(i);kit.appendChild(r);}
+    function thumbs(arr,after){var row=mk('div');row.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin:4px 0';arr.forEach(function(u,k){var w=mk('div');var im=mk('img');im.src=u;im.style.cssText='height:70px;border-radius:6px;display:block';var rm=mk('button','sec','Remove');rm.onclick=function(){arr.splice(k,1);saveKit();};w.appendChild(im);w.appendChild(rm);row.appendChild(w);});kit.appendChild(row);}
+    if(bk.logo_url){var li=mk('img');li.src=bk.logo_url;li.style.cssText='height:60px;display:block;margin:4px 0;background:#fff;border:1px solid #e2e8f0;padding:4px';kit.appendChild(li);}else kit.appendChild(mk('div','msg err','No logo uploaded yet. Posters show a plain text name until you upload it.'));
+    up(bk.logo_url?'Replace logo:':'Upload logo:',function(u){bk.logo_url=u;});
+    kit.appendChild(mk('div',null,'Photos for posters ('+bk.heroes.length+')'));thumbs(bk.heroes);up('Add photo:',function(u){bk.heroes.push(u);});
+    kit.appendChild(mk('div',null,'Example posters ('+bk.examples.length+')'));
+    bk.examples.forEach(function(e,k){var w=mk('div');w.style.cssText='display:flex;gap:8px;align-items:center;margin:4px 0';var im=mk('img');im.src=e.url;im.style.cssText='height:70px;border-radius:6px';var n=mk('input');n.value=e.note||'';n.placeholder='What makes this one right?';n.style.cssText='flex:1;max-width:420px';n.onchange=function(){bk.examples[k].note=n.value;saveKit();};var rm=mk('button','sec','Remove');rm.onclick=function(){bk.examples.splice(k,1);saveKit();};w.appendChild(im);w.appendChild(n);w.appendChild(rm);kit.appendChild(w);});
+    up('Add example:',function(u){bk.examples.push({url:u,note:''});});
+    kit.appendChild(km);list.appendChild(kit);
+    // ---- today's posts ----
+    list.appendChild(mk('h2',null,'Today\\'s posts'));
+    if(!d.today.length)list.appendChild(mk('div','msg','No posts for today yet. Switch on automatic posts above, or tap "Make today\\'s posts now".'));
+    d.today.forEach(function(it){
+      var spec=(it.context&&it.context.poster)||null;var box=mk('div');box.style.cssText='border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin:10px 0;display:flex;gap:14px;flex-wrap:wrap';
+      var left=mk('div');left.style.width='280px';var holder=mk('div','msg','Drawing poster...');left.appendChild(holder);box.appendChild(left);
+      var right=mk('div');right.style.cssText='flex:1;min-width:260px';
+      var posted=it.status==='published';
+      right.appendChild(mk('div',null,it.platform+' | '+(it.title||'')+(posted?'  |  POSTED '+(it.published_at?new Date(it.published_at).toLocaleString():''):'')));
+      var ta=mk('textarea');ta.value=it.body;ta.rows=6;ta.style.cssText='width:100%;box-sizing:border-box;margin:6px 0;font-family:inherit';right.appendChild(ta);
+      var tg=mk('input');tg.value=it.hashtags||'';tg.placeholder='Hashtags';tg.style.cssText='width:100%;margin-bottom:6px';right.appendChild(tg);
+      var msg=mk('span','msg'),cv=null;
+      var dl=mk('button','sec','Download image'),cp=mk('button','sec','Copy caption'),pst=mk('button',null,posted?'Posted (tap to undo)':'Posted'),alt=mk('button','sec','Another version'),del=mk('button','sec','Delete');
+      [dl,cp,pst,alt,del].forEach(function(b){b.style.marginRight='6px';});
+      dl.onclick=function(){if(!cv)return;dpBlob(cv).then(function(b){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='gethome-'+it.platform+'-'+(it.context&&it.context.day||'post')+'.jpg';document.body.appendChild(a);a.click();a.remove();}).catch(function(e){say(msg,e.message,'err');});};
+      cp.onclick=function(){copyText(fullCaption(ta.value,tg.value)).then(function(){say(msg,'Caption copied.','ok');});};
+      pst.onclick=function(){pst.disabled=true;api('/api/growth/marketing/content/'+it.id,'PATCH',{status:posted?'draft':'published',body:ta.value,hashtags:tg.value}).then(function(){loadDaily();}).catch(function(e){pst.disabled=false;say(msg,e.message,'err');});};
+      alt.onclick=function(){alt.disabled=true;api('/api/growth/marketing/daily/run','POST',{platform:it.platform}).then(function(){loadDaily();}).catch(function(e){alt.disabled=false;say(msg,e.message,'err');});};
+      del.onclick=function(){if(confirm('Delete this post?'))api('/api/growth/marketing/content/'+it.id,'DELETE').then(loadDaily).catch(function(e){say(msg,e.message,'err');});};
+      [dl,cp,pst,alt,del,msg].forEach(function(e){right.appendChild(e);});
+      var pm=mk('div','msg');var stHold=mk('select');var op=mk('option',null,it.status);op.value=it.status;stHold.appendChild(op);var urlHold=mk('input');
+      if(acc&&(it.platform==='facebook'||it.platform==='instagram')){right.appendChild(postButtons(it,acc,ta,tg,stHold,urlHold,pm));right.appendChild(pm);}
+      right.appendChild(mk('div','msg','Post the picture and caption on '+it.platform+', then tap Posted. Review the words before posting.'));
+      box.appendChild(right);list.appendChild(box);
+      if(!spec){holder.textContent='No poster for this item.';return;}
+      dpPoster(spec,brand).then(function(c){cv=c;holder.textContent='';c.style.cssText='width:280px;border-radius:8px;border:1px solid #e2e8f0';holder.appendChild(c);
+        if(!it.media_url&&!posted){dpBlob(c).then(function(b){return uploadMedia(new File([b],'poster.jpg',{type:'image/jpeg'}));}).then(function(m){return api('/api/growth/marketing/content/'+it.id,'PATCH',{media_url:m.url,media_type:'image'});}).catch(function(){});}
+      }).catch(function(e){holder.textContent='Could not draw: '+e.message;});
+    });
+    if(d.recent.length){list.appendChild(mk('h2',null,'Recently posted'));d.recent.forEach(function(r){list.appendChild(mk('div','msg',(r.published_at?new Date(r.published_at).toLocaleDateString():'')+'  '+r.platform+'  '+(r.title||'')));});}
+  }).catch(function(e){list.textContent=e.message;});
 }
 // Autopilot: switch finding + emailing prospects on, choose who to look for and where, and see what it did.
 function loadAutopilot(){
@@ -7289,6 +7429,7 @@ function loadCustomers(){
 function load(){
   if(mode==='CALL')return loadCallers();
   if(mode==='AUTO')return loadAutopilot();
+  if(mode==='DAILY')return loadDaily();
   if(mode==='CUST')return loadCustomers();
   if(mode==='SENT')return loadSent();
   if(mode==='BULK')return loadBulk();
