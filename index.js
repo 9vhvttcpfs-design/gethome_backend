@@ -7335,7 +7335,7 @@ function loadAutopilot(){
     var act2=section('Recent activity','What Autopilot did on its latest runs.');
     if(!d.runs.length)act2.appendChild(mk('div','msg','Nothing has run yet.'));
     d.runs.forEach(function(r){var b=mk('div','ap-run');
-      b.appendChild(mk('div','ap-when',new Date(r.at).toLocaleString()+'  ·  '+r.by));
+      b.appendChild(mk('div','ap-when',new Date(r.at).toLocaleString()+'  ·  '+(r.by==='schedule'?'Automatic':'Manual run')));
       (r.log||[]).forEach(function(l){b.appendChild(mk('div','ap-log',l));});
       if(!(r.log||[]).length)b.appendChild(mk('div','ap-log','Nothing to do.'));
       act2.appendChild(b);});
