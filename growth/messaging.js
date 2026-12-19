@@ -16,6 +16,7 @@ const P = require('./places');
 const { signToken } = require('./optout');
 
 const SITE = 'https://trygethome.online';
+const SERVICE_CATS = new Set(Object.values(require('./serviceTargets').SERVICES).map((x) => x.category));
 const CAMPAIGN_STATUS = ['draft', 'active', 'paused', 'stopped', 'completed'];
 const PROSPECT_TYPES = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant'];
 const clip = (v, n) => { if (v == null) return null; const s = String(v).trim(); return s ? s.slice(0, n || 200) : null; };
@@ -246,6 +247,8 @@ module.exports = function mountMessaging(app, db, deps) {
       if (p.owner_type === 'GHA' && p.owner_id) { const { data: g } = await db.from('gha_agents').select('gha_code').eq('id', p.owner_id).maybeSingle(); ghaCode = g && g.gha_code; }
       const qs = new URLSearchParams({ utm_source: 'recruit', utm_medium: step.channel, utm_campaign: slug(c.name) });
       if (ghaCode) qs.set('ref', ghaCode);
+      // Service businesses go to the GetHome Services provider sign-up; estate agents to the main sign-up.
+      if (SERVICE_CATS.has(p.category)) { qs.set('tab', 'services'); qs.set('join', 'provider'); }
       const link = SITE + '/?' + qs.toString();
       let out;
       if (step.channel === 'whatsapp') {

@@ -7098,18 +7098,20 @@ function loadAutopilot(){
         var st=mk('input');st.placeholder='State (e.g. Lagos)';st.value=p.state||'';st.style.width='150px';
         var ci=mk('input');ci.placeholder='City (optional)';ci.value=p.city||'';ci.style.width='140px';
         var n=mk('input');n.type='number';n.min=5;n.max=150;n.value=p.daily_new||30;n.style.width='70px';
+        var fu=mk('input');fu.type='number';fu.min=0;fu.max=2;fu.value=p.followups===undefined?1:p.followups;fu.style.width='55px';
+        var fd=mk('input');fd.type='number';fd.min=1;fd.max=30;fd.value=p.followup_days||4;fd.style.width='55px';
         var act=mk('input');act.type='checkbox';act.checked=p.active!==false;
         var rm=mk('button','sec','Remove');
-        a.onchange=function(){p.audience=a.value;};st.oninput=function(){p.state=st.value;};ci.oninput=function(){p.city=ci.value;};n.oninput=function(){p.daily_new=Number(n.value);};act.onchange=function(){p.active=act.checked;};
+        a.onchange=function(){p.audience=a.value;};st.oninput=function(){p.state=st.value;};ci.oninput=function(){p.city=ci.value;};n.oninput=function(){p.daily_new=Number(n.value);};fu.oninput=function(){p.followups=Number(fu.value);};fd.oninput=function(){p.followup_days=Number(fd.value);};act.onchange=function(){p.active=act.checked;};
         rm.onclick=function(){plans.splice(i,1);drawPlans();};
         [a,st,ci].forEach(function(e){e.style.marginRight='6px';r.appendChild(e);});
-        r.appendChild(mk('span',null,'new per day '));r.appendChild(n);r.appendChild(mk('span',null,' active '));r.appendChild(act);r.appendChild(mk('span',null,' '));r.appendChild(rm);
+        r.appendChild(mk('span',null,'new per day '));r.appendChild(n);r.appendChild(mk('span',null,' follow-ups (0-2) '));r.appendChild(fu);r.appendChild(mk('span',null,' every '));r.appendChild(fd);r.appendChild(mk('span',null,' days'));r.appendChild(mk('span',null,' active '));r.appendChild(act);r.appendChild(mk('span',null,' '));r.appendChild(rm);
         plansBox.appendChild(r);
       });
       if(!plans.length)plansBox.appendChild(mk('div','msg','No plans yet. Add one, for example Movers in Lagos.'));
     }
     drawPlans();
-    var addP=mk('button','sec','Add a plan');addP.onclick=function(){plans.push({audience:d.audiences[0].id,state:'',city:'',daily_new:30,active:true,id:null});drawPlans();};
+    var addP=mk('button','sec','Add a plan');addP.onclick=function(){plans.push({audience:d.audiences[0].id,state:'',city:'',daily_new:30,followups:1,followup_days:4,active:true,id:null});drawPlans();};
     list.appendChild(addP);
     var bar=mk('div');bar.style.margin='12px 0';
     var save=mk('button',null,'Save settings'),run=mk('button','sec','Run one cycle now'),m=mk('span','msg');

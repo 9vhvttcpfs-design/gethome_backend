@@ -57,9 +57,31 @@ module.exports = function mountAutopilot(app, db, deps) {
     if (!AUDIENCES.includes(audience) && !ST.SERVICES[audience]) return { error: 'Unknown audience' };
     const state = clip(p.state, 60); if (!state) return { error: 'Every plan needs a state' };
     const id = (old && old.id) || ('p' + Math.random().toString(36).slice(2, 10));
-    return { plan: { id, audience, state, city: clip(p.city, 60), daily_new: Math.min(Math.max(parseInt(p.daily_new) || 30, 5), 150), active: p.active !== false, campaign_id: (old && old.campaign_id) || null } };
+    return { plan: { id, audience, state, city: clip(p.city, 60), daily_new: Math.min(Math.max(parseInt(p.daily_new) || 30, 5), 150), followups: Math.min(Math.max(p.followups === undefined || p.followups === '' ? 1 : parseInt(p.followups) || 0, 0), 2), followup_days: Math.min(Math.max(parseInt(p.followup_days) || 4, 1), 30), active: p.active !== false, campaign_id: (old && old.campaign_id) || null } };
   }
   const planLabel = (p) => (ST.SERVICES[p.audience] ? ST.SERVICES[p.audience].label : p.audience === 'both' ? 'Agents and agencies' : p.audience === 'agent' ? 'Individual agents' : 'Agencies') + ' in ' + (p.city ? p.city + ', ' : '') + p.state;
+
+  function stepsFor(plan, inviteId, followId) {
+    const n = plan.followups === undefined ? 1 : plan.followups, d = plan.followup_days || 4;
+    const steps = [{ step: 1, channel: 'email', template_id: inviteId, delay_days: 0 }];
+    for (let i = 0; i < n; i++) steps.push({ step: i + 2, channel: 'email', template_id: followId, delay_days: d });
+    return steps;
+  }
+  // Keep the sequence in step with the plan's follow-up settings (they can be changed at any time).
+  async function syncSequence(plan, camp) {
+    const { data: seq } = await db.from('gx_sequences').select('*').eq('id', camp.sequence_id).maybeSingle();
+    if (!seq || !(seq.steps || []).length) return;
+    const first = seq.steps[0].template_id, follow = (seq.steps[1] && seq.steps[1].template_id) || null;
+    let followId = follow;
+    if (!followId && (plan.followups === undefined ? 1 : plan.followups) > 0) {
+      const t = copyFor(plan.audience);
+      const { data } = await db.from('gx_message_templates').insert([{ name: 'Autopilot follow-up: ' + t.key, channel: 'email', prospect_type: null, subject: t.s2, body: t.b2, created_by: 'autopilot' }]).select().single();
+      followId = data && data.id;
+    }
+    const want = stepsFor(plan, first, followId);
+    if (JSON.stringify(want) === JSON.stringify(seq.steps)) return;
+    await db.from('gx_sequences').update({ steps: want, max_attempts: want.length }).eq('id', seq.id);
+  }
 
   // Each plan gets its own templates, sequence (invite + one follow-up after 4 days) and campaign, created once.
   async function ensureCampaign(plan, cfg) {
@@ -75,8 +97,8 @@ module.exports = function mountAutopilot(app, db, deps) {
     };
     const a = await mk('Autopilot invite: ' + t.key, t.s1, t.b1);
     const b = await mk('Autopilot follow-up: ' + t.key, t.s2, t.b2);
-    const steps = [{ step: 1, channel: 'email', template_id: a.id, delay_days: 0 }, { step: 2, channel: 'email', template_id: b.id, delay_days: 4 }];
-    const { data: seq, error: e2 } = await db.from('gx_sequences').insert([{ name: 'Autopilot: ' + t.key, steps, max_attempts: 2, created_by: 'autopilot' }]).select().single();
+    const steps = stepsFor(plan, a.id, b.id);
+    const { data: seq, error: e2 } = await db.from('gx_sequences').insert([{ name: 'Autopilot: ' + t.key, steps, max_attempts: steps.length, created_by: 'autopilot' }]).select().single();
     if (e2) throw new Error('sequence: ' + e2.message);
     const row = { name: 'Autopilot: ' + planLabel(plan), channel: 'email', target_type: ST.SERVICES[plan.audience] ? 'agency' : plan.audience, state: plan.state, city: plan.city, sequence_id: seq.id, daily_send_limit: 100, approval_required: !cfg.auto_send, status: 'active', started_at: new Date().toISOString(), created_by: 'autopilot' };
     const { data: camp, error: e3 } = await db.from('gx_recruit_campaigns').insert([row]).select().single();
@@ -130,6 +152,7 @@ module.exports = function mountAutopilot(app, db, deps) {
           const camp = await ensureCampaign(plan, cfg);
           if (camp.approval_required !== !cfg.auto_send) { await db.from('gx_recruit_campaigns').update({ approval_required: !cfg.auto_send }).eq('id', camp.id); camp.approval_required = !cfg.auto_send; }
           camps.push(camp);
+          await syncSequence(plan, camp);
           await discoverFor(plan, log, totals);
           const svc = ST.SERVICES[plan.audience];
           const r = await messaging.enrollCore(camp, { state: plan.state, category: svc ? svc.category : undefined, limit: 50 }, 'autopilot');
