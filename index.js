@@ -13083,6 +13083,18 @@ app.get('/api/gha/salary-progress', verifyStaffToken, async (req, res) => {
     if (req.staffSession.staff_role !== 'GHA') return res.status(403).json({ error: 'GHA access only' });
     var month = req.query.month || getBillingMonth();
     var info = await getGhaSalaryDue(req.staffSession.staff_id, month);
+    // Commission on the agents' subscriptions for the month (still earned alongside salary and bonus).
+    const { data: commRows } = await adminClient.from('gha_earnings')
+      .select('commission_amount, is_paid, agent_id').eq('gha_id', req.staffSession.staff_id).eq('month_year', month);
+    var commTotal = 0, commUnpaid = 0, commAgents = {};
+    (commRows || []).forEach(function(e) {
+      var c = parseFloat(e.commission_amount || 0);
+      commTotal += c; if (!e.is_paid) commUnpaid += c; if (e.agent_id) commAgents[e.agent_id] = true;
+    });
+    info.commission_total = commTotal;
+    info.commission_unpaid = commUnpaid;
+    info.commission_agents = Object.keys(commAgents).length;
+    info.total_for_payment = (info.salary_due || 0) + commUnpaid;
     res.json(Object.assign({ month: month }, info));
   } catch (err) {
     console.error('GHA salary progress error:', err.message);
