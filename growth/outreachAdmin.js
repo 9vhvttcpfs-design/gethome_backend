@@ -89,6 +89,8 @@ module.exports = function mountOutreachAdmin(app, db) {
       if (['none', 'granted', 'withdrawn'].includes(f.email_permission)) q = q.eq('email_permission', f.email_permission);
       if (SOURCES.includes(f.source)) q = q.eq('source', f.source);
       if (isUuid(f.campaign_id)) q = q.eq('campaign_id', f.campaign_id);
+      if (f.has === 'phone' || f.has === 'both') q = q.not('phone', 'is', null);
+      if (f.has === 'email' || f.has === 'both') q = q.not('email', 'is', null);
       if (f.state) q = q.or(P.stateFilter(f.state));
       if (f.city) q = q.ilike('city', String(f.city).replace(/[^\w ]/g, '').slice(0, 60));
       if (f.q) { const s = String(f.q).replace(/[^\w@.+ -]/g, '').slice(0, 60); if (s) q = q.or('name.ilike.%' + s + '%,contact_person.ilike.%' + s + '%,website_domain.ilike.%' + s + '%,email.ilike.%' + s + '%,phone.ilike.%' + s + '%'); }
@@ -493,6 +495,9 @@ module.exports = function mountOutreachAdmin(app, db) {
       const rows = await fetchAll(() => {
         let q = db.from('gx_prospects').select('*').order('discovered_at', { ascending: false });
         if (STAGES.includes(f.stage)) q = q.eq('stage', f.stage);
+        if (CATEGORIES.includes(f.category)) q = q.eq('category', f.category);
+        if (f.has === 'phone' || f.has === 'both') q = q.not('phone', 'is', null);
+        if (f.has === 'email' || f.has === 'both') q = q.not('email', 'is', null);
         if (f.state) q = q.ilike('state', String(f.state).replace(/[^\w ]/g, '').slice(0, 60));
         if (isUuid(f.campaign_id)) q = q.eq('campaign_id', f.campaign_id);
         return q;

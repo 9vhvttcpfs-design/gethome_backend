@@ -6840,6 +6840,7 @@ body{overflow-wrap:break-word}
       <button id="tabTODAY">Today</button>
       <button id="tabGOALS">Goals</button>
       <button id="tabBI">Growth BI</button>
+      <button id="tabPROS">All Prospects</button>
       <button id="tabREC">Recruitment</button>
       <button id="tabMKT">Marketing</button>
       <button id="tabCALL">Cold Callers</button>
@@ -6900,7 +6901,7 @@ function markNav(){groups.forEach(function(g){g.classList.toggle('current',!!g.q
 groups.forEach(function(g){g.firstElementChild.onclick=function(e){e.stopPropagation();var open=!g.classList.contains('open');closeMenus();if(open){g.classList.add('open');g.firstElementChild.setAttribute('aria-expanded','true');}};});
 document.addEventListener('click',closeMenus);
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMenus();});
-function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('tabCALL').className=m==='CALL'?'active':'';$('tabAUTO').className=m==='AUTO'?'active':'';$('tabDAILY').className=m==='DAILY'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST'||m==='CALL'||m==='AUTO'||m==='DAILY')?'none':'';markNav();load();}
+function setTab(m){mode=m;$('tabTODAY').className=m==='TODAY'?'active':'';$('tabGOALS').className=m==='GOALS'?'active':'';$('tabSA').className=m==='SA'?'active':'';$('tabGHA').className=m==='GHA'?'active':'';$('tabNIN').className=m==='NIN'?'active':'';$('tabCAC').className=m==='CAC'?'active':'';$('tabBI').className=m==='BI'?'active':'';$('tabREC').className=m==='REC'?'active':'';$('tabPROS').className=m==='PROS'?'active':'';$('tabMKT').className=m==='MKT'?'active':'';$('tabBULK').className=m==='BULK'?'active':'';$('tabSENT').className=m==='SENT'?'active':'';$('tabCUST').className=m==='CUST'?'active':'';$('tabCALL').className=m==='CALL'?'active':'';$('tabAUTO').className=m==='AUTO'?'active':'';$('tabDAILY').className=m==='DAILY'?'active':'';$('filter').style.display=(m==='TODAY'||m==='GOALS'||m==='BI'||m==='REC'||m==='PROS'||m==='MKT'||m==='BULK'||m==='SENT'||m==='CUST'||m==='CALL'||m==='AUTO'||m==='DAILY')?'none':'';markNav();load();}
 $('tabSA').onclick=function(){setTab('SA');};
 $('tabGHA').onclick=function(){setTab('GHA');};
 $('tabNIN').onclick=function(){setTab('NIN');};
@@ -6915,6 +6916,7 @@ $('tabSENT').onclick=function(){setTab('SENT');};
 $('tabCUST').onclick=function(){setTab('CUST');};
 $('tabCALL').onclick=function(){setTab('CALL');};
 $('tabAUTO').onclick=function(){setTab('AUTO');};
+$('tabPROS').onclick=function(){setTab('PROS');};
 $('tabDAILY').onclick=function(){setTab('DAILY');};
 $('filter').oninput=render;
 // Today: who to contact and what to post. Each action here updates the same records as Recruitment and Marketing.
@@ -7341,6 +7343,48 @@ function loadAutopilot(){
       act2.appendChild(b);});
   }).catch(function(e){list.textContent=e.message;});
 }
+// Prospects: every prospect acquired (discovery, Autopilot, imports), with filters, paging and CSV export.
+function loadProspects(){
+  $('listTitle').textContent='All prospects';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
+  var STG=['new','qualified','permission_obtained','campaign_ready','contacted','interested','applied','approved','subscribed','lost'];
+  var CAT=[['','All types'],['independent_agent','Independent agent'],['established_agency','Agency'],['commercial_agent','Commercial agent'],['residential_agent','Residential agent'],['property_consultant','Property consultant'],['moving_company','Movers'],['cleaning_company','Cleaners'],['fumigation_company','Fumigators'],['interior_decor_company','Interior decor'],['security_company','Security installers'],['solar_company','Solar installers'],['other','Other']];
+  var f={stage:'',category:'',state:'',q:'',has:''},page=0,SIZE=50;
+  list.textContent='';
+  var bar=mk('div','ap-grid');list.appendChild(bar);
+  function fld(label,el){var l=mk('label','ap-field');l.appendChild(mk('span','ap-lbl',label));l.appendChild(el);bar.appendChild(l);}
+  function sel(opts,key){var s=mk('select');opts.forEach(function(o){var op=mk('option',null,o[1]);op.value=o[0];s.appendChild(op);});s.onchange=function(){f[key]=s.value;page=0;fetchPage();};return s;}
+  fld('Stage',sel([['','All stages']].concat(STG.map(function(s){return [s,s.replace(/_/g,' ')];})),'stage'));
+  fld('Type',sel(CAT,'category'));
+  fld('Contact details',sel([['','Any'],['phone','Has phone (callable)'],['email','Has email'],['both','Has phone and email']],'has'));
+  var st=mk('input');st.placeholder='e.g. Lagos';st.onchange=function(){f.state=st.value;page=0;fetchPage();};fld('State',st);
+  var q=mk('input');q.placeholder='Name, email or phone';q.onchange=function(){f.q=q.value;page=0;fetchPage();};fld('Search',q);
+  var top=mk('div','ap-bar');var count=mk('strong'),csv=mk('button','sec','Download CSV'),msg=mk('span','msg');top.appendChild(count);top.appendChild(csv);top.appendChild(msg);list.appendChild(top);
+  var box=mk('div');list.appendChild(box);
+  var nav=mk('div','ap-bar');var prev=mk('button','sec','Previous'),next=mk('button','sec','Next'),pg=mk('span','msg');nav.appendChild(prev);nav.appendChild(next);nav.appendChild(pg);list.appendChild(nav);
+  function qs(){var p=[];['stage','category','state','q'].forEach(function(k){if(f[k])p.push(k+'='+encodeURIComponent(f[k]));});if(f.has)p.push('has='+f.has);return p.join('&');}
+  csv.onclick=function(){csv.disabled=true;fetch('/api/growth/outreach/export.csv?'+qs(),{headers:{'Authorization':'Bearer '+token}}).then(function(r){if(!r.ok)return r.json().catch(function(){return {};}).then(function(j){throw new Error(j.error||'Export needs an admin role');});return r.blob();}).then(function(b){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='prospects.csv';document.body.appendChild(a);a.click();a.remove();msg.textContent='';}).catch(function(e){msg.className='msg err';msg.textContent=e.message;}).then(function(){csv.disabled=false;});};
+  prev.onclick=function(){if(page>0){page--;fetchPage();}};next.onclick=function(){page++;fetchPage();};
+  function fetchPage(){
+    box.textContent='Loading...';
+    api('/api/growth/outreach/prospects?limit='+SIZE+'&offset='+(page*SIZE)+(qs()?'&'+qs():''),'GET').then(function(r){
+      if(mode!=='PROS')return;
+      count.textContent=r.total.toLocaleString()+' prospects';
+      box.textContent='';
+      box.appendChild(biTable('',r.prospects,[
+        ['Name',function(p){return p.name;}],
+        ['Type',function(p){var c=CAT.filter(function(x){return x[0]===p.category;})[0];return c?c[1]:(p.type||'');}],
+        ['Location',function(p){return [p.city,p.state].filter(Boolean).join(', ');}],
+        ['Phone',function(p){return p.phone||((p.contacts||[]).filter(function(c){return c.channel!=='email';})[0]||{}).value||'';}],
+        ['Email',function(p){return p.email||((p.contacts||[]).filter(function(c){return c.channel==='email';})[0]||{}).value||'';}],
+        ['Stage',function(p){return String(p.stage||'').replace(/_/g,' ');}],
+        ['Found',function(p){return p.discovered_at?new Date(p.discovered_at).toLocaleDateString():'';}]
+      ]));
+      prev.disabled=page===0;next.disabled=(page+1)*SIZE>=r.total;
+      pg.textContent=r.total?'Showing '+(page*SIZE+1)+' to '+Math.min((page+1)*SIZE,r.total)+' of '+r.total.toLocaleString():'';
+    }).catch(function(e){box.textContent=e.message;});
+  }
+  fetchPage();
+}
 // Cold callers: add callers, set each one's daily quota, see who finished today and read their call records.
 function loadCallers(){
   $('listTitle').textContent='Cold Callers';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
@@ -7504,6 +7548,7 @@ function load(){
   if(mode==='TODAY')return loadToday();
   if(mode==='GOALS')return loadGoals();
   if(mode==='REC')return loadRecruit();
+  if(mode==='PROS')return loadProspects();
   if(mode==='MKT')return loadMkt();
   $('listTitle').textContent=mode==='SA'?'Service Agents':(mode==='GHA'?'GHAs':(mode==='CAC'?'Agencies (CAC)':'Agents with Prembly-verified NIN'));
   $('list').textContent='Loading...';$('listMsg').textContent='';
