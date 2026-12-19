@@ -474,7 +474,57 @@ module.exports = function mountDiscovery(app, db, deps) {
     } catch (e) { res.status(500).json({ error: 'Verification failed' }); }
   });
 
+  // ---- Phone finder: looks for a public phone number for prospects that have none ----
+  // 1) reads the prospect's own website (home, contact, about; robots.txt obeyed), 2) asks Google Maps (Places or Serper) when a key is set.
+  const words = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 2 && !['ltd', 'limited', 'nigeria', 'services', 'company', 'the', 'and'].includes(w));
+  const sameBusiness = (a, b) => { const x = words(a), y = new Set(words(b)); if (!x.length || !y.size) return false; return x.filter((w) => y.has(w)).length >= Math.max(1, Math.ceil(x.length / 2)); };
+  async function mapsPhone(p) {
+    const q = [p.name, p.city, p.state, 'Nigeria'].filter(Boolean).join(', ');
+    const net = deps && deps.net;
+    if (process.env.GOOGLE_PLACES_API_KEY) {
+      const r = await safeFetch('https://places.googleapis.com/v1/places:searchText', { method: 'POST', body: JSON.stringify({ textQuery: q, regionCode: 'NG', pageSize: 3 }), headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': process.env.GOOGLE_PLACES_API_KEY, 'X-Goog-FieldMask': 'places.displayName,places.internationalPhoneNumber,places.nationalPhoneNumber,places.googleMapsUri' } }, Object.assign({ timeoutMs: 20000, maxBytes: 500000 }, net));
+      if (r.ok) { const hit = (JSON.parse(r.text).places || []).find((x) => (x.internationalPhoneNumber || x.nationalPhoneNumber) && sameBusiness(p.name, x.displayName && x.displayName.text)); if (hit) return { phone: hit.internationalPhoneNumber || hit.nationalPhoneNumber, source: hit.googleMapsUri || 'https://maps.google.com', via: 'Google Maps' }; }
+    } else if (process.env.SERPER_API_KEY) {
+      const r = await safeFetch('https://google.serper.dev/maps', { method: 'POST', body: JSON.stringify({ q, gl: 'ng' }), headers: { 'Content-Type': 'application/json', 'X-API-KEY': process.env.SERPER_API_KEY } }, Object.assign({ timeoutMs: 20000, maxBytes: 500000 }, net));
+      if (r.ok) { const hit = (JSON.parse(r.text).places || []).find((x) => x.phoneNumber && sameBusiness(p.name, x.title)); if (hit) return { phone: hit.phoneNumber, source: hit.cid ? 'https://www.google.com/maps?cid=' + hit.cid : 'https://maps.google.com', via: 'Google Maps' }; }
+    }
+    return null;
+  }
+  async function findPhones(limit, actor) {
+    limit = Math.min(Math.max(parseInt(limit) || 15, 1), 40);
+    const since = new Date(Date.now() - 14 * 86400000).toISOString();
+    const { data: cands, error } = await db.from('gx_prospects').select('id, name, state, city, website, stage').is('phone', null).eq('do_not_contact', false)
+      .not('stage', 'in', '(applied,approved,subscribed,lost)').order('discovered_at', { ascending: false }).limit(limit * 4);
+    if (error) throw new Error(error.message);
+    const ids = (cands || []).map((c) => c.id);
+    const tried = new Set(ids.length ? ((await db.from('gx_prospect_activity').select('prospect_id').eq('activity', 'phone_search').gte('created_at', since).in('prospect_id', ids)).data || []).map((r) => r.prospect_id) : []);
+    const todo = (cands || []).filter((c) => !tried.has(c.id)).slice(0, limit);
+    const out = { checked: todo.length, found: 0, not_found: 0, remaining_without_phone: null };
+    for (const p of todo) {
+      let hit = null;
+      try {
+        if (p.website) {
+          const r = await crawlSite({ url: p.website, name: p.name }, { net: deps && deps.net, sleep: deps && deps.sleep });
+          const ph = r.item && r.item.contacts.find((c) => c.channel === 'phone');
+          if (ph) hit = { phone: ph.value, source: ph.source_url || p.website, via: 'their website' };
+        }
+        if (!hit) { const m = await mapsPhone(p); if (m) hit = { phone: D.normPhone(m.phone), source: m.source, via: m.via }; }
+      } catch (e) { /* one failed lookup must not stop the batch */ }
+      if (hit && hit.phone) {
+        const { error: ce } = await db.from('gx_prospect_contacts').insert([{ prospect_id: p.id, channel: 'phone', value: hit.phone, source_url: D.cleanUrl(hit.source), is_primary: true, verification_status: 'format_valid', verification_method: 'format' }]);
+        if (!ce || ce.code === '23505') { const { error: ue } = await db.from('gx_prospects').update({ phone: hit.phone }).eq('id', p.id); if (!ue) out.found++; else out.not_found++; } else out.not_found++;
+      } else out.not_found++;
+      try { await db.from('gx_prospect_activity').insert([{ prospect_id: p.id, activity: 'phone_search', actor: actor || 'phone-finder', payload: { found: !!(hit && hit.phone), via: hit ? hit.via : null } }]); } catch (e) { /* best effort */ }
+    }
+    const { count } = await db.from('gx_prospects').select('id', { count: 'exact', head: true }).is('phone', null).eq('do_not_contact', false).not('stage', 'in', '(applied,approved,subscribed,lost)');
+    out.remaining_without_phone = count || 0;
+    return out;
+  }
+  router.post('/outreach/find-phones', edit, limiter(60 * 1000, 6), async (req, res) => {
+    try { res.json(await findPhones(req.body && req.body.limit, actorOf(req))); } catch (e) { res.status(500).json({ error: 'Phone search failed: ' + e.message }); }
+  });
+
   app.use('/api/growth', router);
-  return { adapters, ingestCandidate, verifyProspectContacts, runJob, dailyRemaining };
+  return { adapters, ingestCandidate, verifyProspectContacts, runJob, dailyRemaining, findPhones };
 };
 Object.assign(module.exports, { helpers: { parseRobots, extractFromHtml, assertPublicUrl, safeFetch, isPrivateIp, ingestCandidate, mxOk, verifyProspectContacts, adapters } });

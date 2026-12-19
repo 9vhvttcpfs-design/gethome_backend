@@ -7358,11 +7358,12 @@ function loadProspects(){
   fld('Contact details',sel([['','Any'],['phone','Has phone (callable)'],['email','Has email'],['both','Has phone and email']],'has'));
   var st=mk('input');st.placeholder='e.g. Lagos';st.onchange=function(){f.state=st.value;page=0;fetchPage();};fld('State',st);
   var q=mk('input');q.placeholder='Name, email or phone';q.onchange=function(){f.q=q.value;page=0;fetchPage();};fld('Search',q);
-  var top=mk('div','ap-bar');var count=mk('strong'),csv=mk('button','sec','Download CSV'),msg=mk('span','msg');top.appendChild(count);top.appendChild(csv);top.appendChild(msg);list.appendChild(top);
+  var top=mk('div','ap-bar');var count=mk('strong'),csv=mk('button','sec','Download CSV'),fp=mk('button',null,'Find missing phone numbers'),msg=mk('span','msg');top.appendChild(count);top.appendChild(fp);top.appendChild(csv);top.appendChild(msg);list.appendChild(top);
   var box=mk('div');list.appendChild(box);
   var nav=mk('div','ap-bar');var prev=mk('button','sec','Previous'),next=mk('button','sec','Next'),pg=mk('span','msg');nav.appendChild(prev);nav.appendChild(next);nav.appendChild(pg);list.appendChild(nav);
   function qs(){var p=[];['stage','category','state','q'].forEach(function(k){if(f[k])p.push(k+'='+encodeURIComponent(f[k]));});if(f.has)p.push('has='+f.has);return p.join('&');}
   csv.onclick=function(){csv.disabled=true;fetch('/api/growth/outreach/export.csv?'+qs(),{headers:{'Authorization':'Bearer '+token}}).then(function(r){if(!r.ok)return r.json().catch(function(){return {};}).then(function(j){throw new Error(j.error||'Export needs an admin role');});return r.blob();}).then(function(b){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='prospects.csv';document.body.appendChild(a);a.click();a.remove();msg.textContent='';}).catch(function(e){msg.className='msg err';msg.textContent=e.message;}).then(function(){csv.disabled=false;});};
+  fp.onclick=function(){fp.disabled=true;msg.className='msg';msg.textContent='Searching websites and Google Maps, this can take a minute...';api('/api/growth/outreach/find-phones','POST',{limit:25}).then(function(r){msg.className='msg ok';msg.textContent='Checked '+r.checked+', found '+r.found+' phone numbers. '+r.remaining_without_phone+' prospects still have no phone.';fetchPage();}).catch(function(e){msg.className='msg err';msg.textContent=e.message;}).then(function(){fp.disabled=false;});};
   prev.onclick=function(){if(page>0){page--;fetchPage();}};next.onclick=function(){page++;fetchPage();};
   function fetchPage(){
     box.textContent='Loading...';

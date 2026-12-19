@@ -160,6 +160,7 @@ module.exports = function mountAutopilot(app, db, deps) {
           if (r.code === 200) { totals.enrolled += r.body.enrolled; if (r.body.enrolled) log.push(planLabel(plan) + ': ' + r.body.enrolled + ' prospects queued for email'); }
         } catch (e) { log.push(planLabel(plan) + ': ' + e.message); }
       }
+      if (plans.length && discovery.findPhones) { try { const f = await discovery.findPhones(15, 'autopilot'); if (f.checked) log.push('Phone finder: checked ' + f.checked + ', found ' + f.found + ' phone numbers (' + f.remaining_without_phone + ' prospects still have none)'); } catch (e) { log.push('Phone finder failed: ' + e.message); } }
       for (const c of camps) { try { const r = await messaging.prepareCampaign(c, 100); totals.prepared += r.prepared; } catch (e) { log.push('Prepare failed: ' + e.message); } }
       if (cfg.auto_send) {
         if (!process.env.API_PUBLIC_URL && !process.env.RENDER_EXTERNAL_URL) log.push('Not sending: set API_PUBLIC_URL on the server so the unsubscribe link works');
