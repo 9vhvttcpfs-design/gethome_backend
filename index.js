@@ -7861,7 +7861,8 @@ function drawPoster(c,img,o){
   x.textBaseline='alphabetic';
   var top=o.tall?150:44;
   font('800',50);var g=x.measureText('Get').width,h=x.measureText('Home').width;
-  roundBox(x,48,top,g+h+56,88,22,'#ffffff');x.fillStyle='#0a2240';x.fillText('Get',76,top+62);x.fillStyle='#0a7d4f';x.fillText('Home',76+g,top+62);
+  if(o.logo){var ls=Math.min(360/o.logo.width,84/o.logo.height),lw=o.logo.width*ls,lh=o.logo.height*ls;roundBox(x,48,top,lw+40,lh+28,22,'#ffffff');x.drawImage(o.logo,68,top+14,lw,lh);}
+  else{roundBox(x,48,top,g+h+56,88,22,'#ffffff');x.fillStyle='#0a2240';x.fillText('Get',76,top+62);x.fillStyle='#0a7d4f';x.fillText('Home',76+g,top+62);}
   if(o.illustration){font('600',28);var t='AI illustration',tw=x.measureText(t).width;roundBox(x,W-tw-78,top+20,tw+32,50,12,'rgba(0,0,0,0.65)');x.fillStyle='#fff';x.fillText(t,W-tw-62,top+54);}
   var y=H-(o.tall?340:56);
   font('800',36);var cta='See it on trygethome.online',cw=x.measureText(cta).width;
@@ -7874,7 +7875,11 @@ function drawPoster(c,img,o){
   x.shadowColor='transparent';x.shadowBlur=0;x.shadowOffsetY=0;
   if(o.badge){var badge=String(o.badge).toUpperCase();font('800',32);var bw=x.measureText(badge).width;roundBox(x,60,y-40,bw+48,62,14,'#facc15');x.fillStyle='#0a2240';x.fillText(badge,84,y+3);}
 }
+// The real logo from the Brand kit (Daily Posts tab), so listing posters carry the same logo.
+var BRAND_LOGO=null;
+function loadBrandLogo(){return api('/api/growth/marketing/daily','GET').then(function(d){return d.brand&&d.brand.logo_url?dpImage(d.brand.logo_url):null;}).then(function(i){BRAND_LOGO=i;}).catch(function(){});}
 function studioBox(camps){
+  loadBrandLogo();
   var box=mk('div');box.appendChild(mk('h2',null,'Make an image or video post'));
   box.appendChild(mk('div','msg','Make a branded poster from a real listing photo, post a listing video, or have AI make a picture or a video. Check it and the words, then save it as a post.'));
   var mode=options([['listing','From a real listing photo or video'],['ai','AI-drawn illustration'],['aivideo','AI-generated video']]);box.appendChild(mode);
@@ -7898,7 +7903,7 @@ function studioBox(camps){
     var save=mk('button',null,'Save as post');save.disabled=true;
     function redraw(){
       if(!picture||video)return;
-      drawPoster(canvas,picture,{headline:head.value||'GetHome',location:place.value,price:price.value,badge:chosen?chosen.badge:'',illustration:ai,tall:shape.value==='tall'});
+      drawPoster(canvas,picture,{logo:BRAND_LOGO,headline:head.value||'GetHome',location:place.value,price:price.value,badge:chosen?chosen.badge:'',illustration:ai,tall:shape.value==='tall'});
       canvas.style.display='block';save.disabled=false;
     }
     [head,place,price].forEach(function(e){e.oninput=redraw;});
