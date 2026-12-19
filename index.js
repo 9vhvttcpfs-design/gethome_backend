@@ -97,7 +97,7 @@ const growth = require('./growth')(app, adminClient, growthHooks);
 // BI reuses the platform's own definitions (function declarations are hoisted)
 require('./growth/bi')(app, adminClient, {
   getBillingMonth, isAgentSubActive, isAgentSubExpired,
-  getGhaSalarySettings, calcGhaSalary, getGhaAccompanyFee,
+  getGhaSalarySettings, calcGhaSalary, getGhaAccompanyFee, ghaQualifiedByMonth, isGhaFirstMonth,
 });
 const recruit = require('./growth/recruit')(app, adminClient, { isAgentSubActive });
 growthHooks.linkProspect = recruit.linkProspect;
@@ -126,7 +126,7 @@ const messagingApi = require('./growth/messaging')(app, adminClient);
 const autopilot = require('./growth/autopilot')(app, adminClient, { discovery: discoveryApi, messaging: messagingApi, sendAdminEmail });
 setInterval(autopilot.tick, 15 * 60 * 1000);
 require('./growth/whatsapp')(app, adminClient);
-require('./growth/analytics')(app, adminClient, { isAgentSubActive, calcGhaSalary, getGhaSalarySettings, getBillingMonth });
+require('./growth/analytics')(app, adminClient, { isAgentSubActive, calcGhaSalary, getGhaSalarySettings, ghaQualifiedByMonth, isGhaFirstMonth, getBillingMonth });
 console.log('adminClient using service key:', !!process.env.SUPABASE_SERVICE_KEY);
 console.log('Admin client initialized:', process.env.SUPABASE_SERVICE_KEY ? 'SERVICE KEY' : 'ANON KEY FALLBACK');
 const BUCKET_NAME = process.env.SUPABASE_STORAGE_BUCKET || 'property-media';
@@ -285,46 +285,63 @@ async function getInspectionFeeForCount(confirmedCount) {
   return getGhaAccompanyFee();
 }
 
-// GHA salary settings: full monthly salary, monthly target (subscribing agents)
-// and pay-per-agent (PPA) used when the target is missed.
+// GHA pay (all adjustable by the admin): basic monthly salary, a bonus for every qualified agent, the monthly
+// recruitment target (and a lower target for a GHA's first month). A qualified agent is registered, linked to the
+// GHA and approved by GetHome; it counts in the month the approval happened (profiles.gha_verified_at).
 async function getGhaSalarySettings() {
-  const [salary, target, ppa] = await Promise.all([
-    getNumericSetting('gha_salary', 0),
-    getNumericSetting('gha_monthly_target', 25),
-    getNumericSetting('gha_ppa', 0),
+  const [salary, target, bonus, firstTarget] = await Promise.all([
+    getNumericSetting('gha_salary', 30000),
+    getNumericSetting('gha_monthly_target', 30),
+    getNumericSetting('gha_recruit_bonus', 500),
+    getNumericSetting('gha_first_month_target', 15),
   ]);
-  return { salary: salary, target: target, ppa: ppa };
+  return { salary: salary, target: target, bonus: bonus, first_month_target: firstTarget, ppa: bonus };
 }
 
-// Pure calculation: full salary when the target is met, otherwise
-// subscribing_agents x PPA. A GHA with 0 subscribing agents earns 0 salary.
-function calcGhaSalary(subscribingCount, s) {
-  var count = parseInt(subscribingCount) || 0;
-  if (count <= 0) return { earned: 0, target_met: false };
-  var targetMet = count >= (s.target || 0);
-  return { earned: targetMet ? s.salary : count * s.ppa, target_met: targetMet };
+// Pure calculation: basic salary plus bonus x qualified agents. target_met compares with the target that applies.
+function calcGhaSalary(qualifiedCount, s, isFirstMonth) {
+  var count = parseInt(qualifiedCount) || 0;
+  var target = isFirstMonth ? (s.first_month_target || 0) : (s.target || 0);
+  var bonus = count * (s.bonus || 0);
+  return { earned: (s.salary || 0) + bonus, basic: s.salary || 0, bonus: bonus, target: target, target_met: count >= target };
 }
 
-// Distinct agents who subscribed (have an earnings row) under this GHA in the month.
-async function countGhaSubscribingAgents(ghaId, month) {
-  const { data } = await adminClient
-    .from('gha_earnings')
-    .select('agent_id, agent_email')
-    .eq('gha_id', ghaId)
-    .eq('month_year', month);
-  var set = new Set();
-  (data || []).forEach(function(r) {
-    var key = r.agent_id || (r.agent_email ? String(r.agent_email).toLowerCase() : null);
-    if (key) set.add(key);
-  });
-  return set.size;
+function monthRange(month) {
+  var start = month + '-01';
+  var n = new Date(start + 'T00:00:00Z'); n.setUTCMonth(n.getUTCMonth() + 1);
+  return { start: start, end: n.toISOString().slice(0, 10) };
+}
+
+// Qualified agents per GHA for a month: { [gha_id]: count }
+async function ghaQualifiedByMonth(month) {
+  var r = monthRange(month), map = {}, from = 0;
+  for (;;) {
+    const { data, error } = await adminClient.from('profiles').select('gha_id')
+      .in('role', ['agent', 'agency']).eq('status', 'approved').not('gha_id', 'is', null)
+      .gte('gha_verified_at', r.start).lt('gha_verified_at', r.end).range(from, from + 999);
+    if (error || !data || !data.length) break;
+    data.forEach(function(x) { map[x.gha_id] = (map[x.gha_id] || 0) + 1; });
+    if (data.length < 1000) break;
+    from += 1000;
+  }
+  return map;
+}
+
+// A GHA's first month is the billing month they joined in (the lower first-month target applies).
+function isGhaFirstMonth(createdAt, month) {
+  if (!createdAt) return false;
+  var r = monthRange(month), j = new Date(createdAt).getTime();
+  return j >= Date.parse(r.start) && j < Date.parse(r.end);
 }
 
 // Full salary picture for one GHA/month, net of any salary already paid.
 async function getGhaSalaryDue(ghaId, month, settings) {
   var s = settings || await getGhaSalarySettings();
-  var subscribing = await countGhaSubscribingAgents(ghaId, month);
-  var calc = calcGhaSalary(subscribing, s);
+  var byGha = await ghaQualifiedByMonth(month);
+  var qualified = byGha[ghaId] || 0;
+  const { data: g } = await adminClient.from('gha_agents').select('created_at').eq('id', ghaId).maybeSingle();
+  var first = isGhaFirstMonth(g && g.created_at, month);
+  var calc = calcGhaSalary(qualified, s, first);
   const { data: rec } = await adminClient
     .from('staff_payments')
     .select('salary_amount')
@@ -334,10 +351,17 @@ async function getGhaSalaryDue(ghaId, month, settings) {
     .maybeSingle();
   var alreadyPaid = parseFloat(rec?.salary_amount || 0);
   return {
-    subscribing_agents: subscribing,
-    monthly_target: s.target,
+    qualified_agents: qualified,
+    subscribing_agents: qualified,
+    is_first_month: first,
+    monthly_target: calc.target,
+    standard_target: s.target,
+    first_month_target: s.first_month_target,
     full_salary: s.salary,
-    ppa: s.ppa,
+    basic_salary: calc.basic,
+    recruit_bonus_each: s.bonus,
+    recruit_bonus: calc.bonus,
+    ppa: s.bonus,
     target_met: calc.target_met,
     salary_earned: calc.earned,
     salary_paid: alreadyPaid,
@@ -825,6 +849,8 @@ app.post('/api/admin/approve-agent', async (req, res) => {
       return res.status(404).json({ error: 'Agent not found or role mismatch' });
     }
     await linkReferredGha(agentId);
+    // Stamp the month this agent became qualified for the GHA's recruitment bonus (first approval only).
+    try { await adminClient.from('profiles').update({ gha_verified_at: new Date().toISOString() }).eq('id', agentId).not('gha_id', 'is', null).is('gha_verified_at', null); } catch (e) { /* best effort */ }
     console.log('Agent approved:', agentId);
     // Get agent email to notify them
     try {
@@ -7306,7 +7332,7 @@ function loadBi(){
     list.appendChild(biCards([['Visits',cf.visits],['Leads',cf.leads],['Attributed signups',cf.attributed_signups],['Visit to signup %',cf.visit_to_signup_pct],['Lead conversion %',cf.lead_conversion_pct],['Agent signups',af.signed_up],['Verified',af.id_verified],['Approved',af.approved],['Paying',af.paying],['Signup to paying %',af.signup_to_paying_pct]]));
     list.appendChild(mk('div','msg',f.note));
     list.appendChild(biTable('Revenue by month',rev.history,[['Month',function(x){return x.month;}],['Revenue',function(x){return money(x.revenue_ngn);}],['Payments',function(x){return x.payments;}]]));
-    list.appendChild(biTable('GHA performance - '+gh.month+' (salary '+money(gh.settings.salary)+', target '+gh.settings.target+', PPA '+money(gh.settings.ppa)+')',gh.ghas,[['GHA',function(x){return (x.name||'')+' '+(x.gha_code||'');}],['Referred',function(x){return x.referred_agents_total;}],['Subscribing',function(x){return x.subscribing_agents+'/'+x.monthly_target+(x.target_met?' met':'');}],['Sub revenue',function(x){return money(x.subscription_revenue_ngn);}],['Salary earned',function(x){return money(x.salary_earned_ngn);}],['Salary owed',function(x){return money(x.salary_owed_ngn);}],['Inspections',function(x){return x.accompanied_inspections;}],['Insp. fees',function(x){return money(x.inspection_fees_ngn);}]]));
+    list.appendChild(biTable('GHA performance - '+gh.month+' (salary '+money(gh.settings.salary)+', target '+gh.settings.target+', bonus per qualified agent '+money(gh.settings.bonus)+')',gh.ghas,[['GHA',function(x){return (x.name||'')+' '+(x.gha_code||'');}],['Referred',function(x){return x.referred_agents_total;}],['Subscribing',function(x){return x.subscribing_agents+'/'+x.monthly_target+(x.target_met?' met':'');}],['Sub revenue',function(x){return money(x.subscription_revenue_ngn);}],['Salary earned',function(x){return money(x.salary_earned_ngn);}],['Salary owed',function(x){return money(x.salary_owed_ngn);}],['Inspections',function(x){return x.accompanied_inspections;}],['Insp. fees',function(x){return money(x.inspection_fees_ngn);}]]));
     list.appendChild(mk('div','msg','Totals: '+gh.totals.ghas_at_target+' of '+gh.totals.ghas+' GHAs at target, salary earned '+money(gh.totals.salary_earned_ngn)+', owed '+money(gh.totals.salary_owed_ngn)+', inspection fees '+money(gh.totals.inspection_fees_ngn)+'.'));
     var src=Object.keys(mk2.by_utm_source).map(function(k){return {k:k,v:mk2.by_utm_source[k]};});
     list.appendChild(biTable('Traffic sources',src,[['Source',function(x){return x.k;}],['Sessions',function(x){return x.v.sessions;}],['Signups',function(x){return x.v.signups;}]]));
@@ -14556,7 +14582,7 @@ app.get('/api/settings', async (req, res) => {
 
     var result = {};
     // Salary/PPA/targets are internal staff-pay settings: only admins get them.
-    var privateKeys = ['gha_salary', 'gha_ppa', 'gha_monthly_target', 'sa_monthly_target'];
+    var privateKeys = ['gha_salary', 'gha_ppa', 'gha_monthly_target', 'gha_first_month_target', 'gha_recruit_bonus', 'sa_monthly_target'];
     var callerIsAdmin = false;
     try { callerIsAdmin = !!(await verifyAdminToken(req)); } catch (e) { callerIsAdmin = false; }
     (settings || []).forEach(function(s) {

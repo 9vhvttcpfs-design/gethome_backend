@@ -209,9 +209,10 @@ module.exports = function mountAnalytics(app, db, helpers) {
   router.get('/outreach/gha-performance', read, async (req, res) => {
     try {
       const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : (helpers.getBillingMonth ? helpers.getBillingMonth() : new Date().toISOString().slice(0, 7));
-      const settings = helpers.getGhaSalarySettings ? await helpers.getGhaSalarySettings() : { salary: 0, target: 25, ppa: 0 };
+      const settings = helpers.getGhaSalarySettings ? await helpers.getGhaSalarySettings() : { salary: 0, target: 30, ppa: 0, bonus: 0, first_month_target: 15 };
+      const qualMap = helpers.ghaQualifiedByMonth ? await helpers.ghaQualifiedByMonth(month) : {};
       const [ghas, prospects, ghaE, saE] = await Promise.all([
-        fetchAll(() => db.from('gha_agents').select('id, gha_code, full_name, status')),
+        fetchAll(() => db.from('gha_agents').select('id, gha_code, full_name, status, created_at')),
         fetchAll(() => db.from('gx_prospects').select('id, owner_type, owner_id, profile_id, stage').not('profile_id', 'is', null)),
         fetchAll(() => db.from('gha_earnings').select('gha_id, agent_id, agent_email, commission_amount, subscription_amount, payment_reference').eq('month_year', month)),
         fetchAll(() => db.from('sa_earnings').select('sa_id, agent_id, commission_amount, subscription_amount, payment_reference').eq('month_year', month)),
@@ -223,7 +224,7 @@ module.exports = function mountAnalytics(app, db, helpers) {
         const mine = prospects.filter((p) => (p.owner_type === 'GHA' && p.owner_id === g.id) || (prof[p.profile_id] && prof[p.profile_id].gha_id === g.id));
         const mineProfiles = new Set(mine.map((p) => p.profile_id));
         const subs = new Set(ghaE.filter((e) => e.gha_id === g.id).map((e) => e.agent_id || String(e.agent_email || '').toLowerCase()).filter(Boolean));
-        const calc = helpers.calcGhaSalary ? helpers.calcGhaSalary(subs.size, settings) : { earned: 0, target_met: false };
+        const calc = helpers.calcGhaSalary ? helpers.calcGhaSalary(qualMap[g.id] || 0, settings, helpers.isGhaFirstMonth ? helpers.isGhaFirstMonth(g.created_at, month) : false) : { earned: 0, target_met: false, target: settings.target };
         const myMonthEarn = ghaE.filter((e) => e.gha_id === g.id && mineProfiles.has(e.agent_id));
         const mySa = saE.filter((e) => mineProfiles.has(e.agent_id));
         const verified = convs.filter((c) => c.event === 'subscribed' && c.payment_verified && c.payment_reference && mineProfiles.has(c.profile_id));
@@ -235,7 +236,7 @@ module.exports = function mountAnalytics(app, db, helpers) {
           outreach_paying_all_time: new Set(distinct.map((c) => c.profile_id)).size,
           outreach_subscription_value_all_time_ngn: distinct.reduce((t, c) => t + num(c.subscription_amount), 0),
           month, outreach_subscription_value_month_ngn: myMonthEarn.reduce((t, e) => t + num(e.subscription_amount), 0),
-          subscribing_agents_month_all_sources: subs.size, monthly_target: settings.target, target_met: calc.target_met, salary_earned_ngn: calc.earned,
+          subscribing_agents_month_all_sources: subs.size, qualified_agents_month: qualMap[g.id] || 0, monthly_target: calc.target, target_met: calc.target_met, salary_earned_ngn: calc.earned,
           gha_commission_recorded_on_outreach_agents_ngn: myMonthEarn.reduce((t, e) => t + num(e.commission_amount), 0),
           sa_commission_recorded_on_outreach_agents_ngn: mySa.reduce((t, e) => t + num(e.commission_amount), 0),
         };

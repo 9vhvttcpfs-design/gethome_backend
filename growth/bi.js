@@ -173,8 +173,9 @@ module.exports = function mountBi(app, db, helpers) {
       const monthStart = month + '-01';
       const next = new Date(monthStart); next.setUTCMonth(next.getUTCMonth() + 1);
       const monthEnd = next.toISOString().slice(0, 10);
+      const qualMap = await helpers.ghaQualifiedByMonth(month);
       const [ghas, earnings, referred, payments, insp] = await Promise.all([
-        fetchAll(() => db.from('gha_agents').select('id, gha_code, full_name, email, status, sa_id')),
+        fetchAll(() => db.from('gha_agents').select('id, gha_code, full_name, email, status, sa_id, created_at')),
         fetchAll(() => db.from('gha_earnings').select('gha_id, agent_id, agent_email, commission_amount, subscription_amount, is_paid').eq('month_year', month)),
         fetchAll(() => db.from('profiles').select('gha_id').eq('role', 'agent').not('gha_id', 'is', null)),
         fetchAll(() => db.from('staff_payments').select('staff_id, salary_amount').eq('staff_type', 'GHA').eq('month_year', month)),
@@ -185,7 +186,8 @@ module.exports = function mountBi(app, db, helpers) {
       const out = ghas.map((g) => {
         const e = earnBy[g.id] || [];
         const subscribers = new Set(e.map((r) => r.agent_id || (r.agent_email || '').toLowerCase()).filter(Boolean)).size;
-        const calc = helpers.calcGhaSalary(subscribers, settings);
+        const qualified = qualMap[g.id] || 0;
+        const calc = helpers.calcGhaSalary(qualified, settings, helpers.isGhaFirstMonth(g.created_at, month));
         const salaryPaid = (payBy[g.id] || []).reduce((t, r) => t + (parseFloat(r.salary_amount) || 0), 0);
         const inspections = (inspBy[g.id] || []).length;
         const inspectionFees = inspections * accompanyFee;
@@ -194,8 +196,8 @@ module.exports = function mountBi(app, db, helpers) {
         return {
           id: g.id, gha_code: g.gha_code, name: g.full_name, status: g.status, sa_id: g.sa_id,
           referred_agents_total: (refBy[g.id] || []).length,
-          subscribing_agents: subscribers, monthly_target: settings.target, target_met: calc.target_met,
-          target_pct: settings.target > 0 ? Math.round((subscribers / settings.target) * 100) : null,
+          subscribing_agents: subscribers, qualified_agents: qualified, monthly_target: calc.target, target_met: calc.target_met,
+          target_pct: calc.target > 0 ? Math.round((qualified / calc.target) * 100) : null,
           subscription_revenue_ngn: subRevenue,
           salary_earned_ngn: calc.earned, salary_paid_ngn: salaryPaid, salary_owed_ngn: Math.max(0, calc.earned - salaryPaid),
           accompanied_inspections: inspections, inspection_fees_ngn: inspectionFees,
@@ -206,7 +208,7 @@ module.exports = function mountBi(app, db, helpers) {
       }).sort((a, b) => b.subscribing_agents - a.subscribing_agents);
       const sum = (k) => out.reduce((t, g) => t + (g[k] || 0), 0);
       res.json({
-        month, settings: { salary: settings.salary, target: settings.target, ppa: settings.ppa, accompany_fee: accompanyFee },
+        month, settings: { salary: settings.salary, target: settings.target, ppa: settings.bonus, bonus: settings.bonus, first_month_target: settings.first_month_target, accompany_fee: accompanyFee },
         totals: { ghas: out.length, subscribing_agents: sum('subscribing_agents'), subscription_revenue_ngn: sum('subscription_revenue_ngn'), salary_earned_ngn: sum('salary_earned_ngn'), salary_owed_ngn: sum('salary_owed_ngn'), inspection_fees_ngn: sum('inspection_fees_ngn'), ghas_at_target: out.filter((g) => g.target_met).length },
         note: 'Salary uses the live formula in index.js (calcGhaSalary). commission_recorded_ngn is the percentage commission still written to gha_earnings; it is informational and is not added to cost_to_platform_ngn.',
         ghas: out,
