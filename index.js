@@ -6804,6 +6804,13 @@ nav .group.current .parent{background:var(--navy);color:#fff}
 .ap-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 16px}.ap-bar button{margin:0}
 .ap-run{border-top:1px solid var(--line);padding:8px 0}.ap-when{font-size:13px;font-weight:600;color:#334155}
 .ap-log{font-size:13px;color:var(--muted)}
+.ap-person{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;border-top:1px solid var(--line);padding:10px 0}
+.ap-pinfo{flex:1 1 260px;min-width:220px}.ap-pinfo .ap-sub{margin:2px 0 0}
+.ap-links{display:flex;gap:6px}
+.ap-link{font-size:13px;font-weight:600;text-decoration:none;border:1px solid #a7dcc2;background:#e7f5ee;color:var(--green-dark);padding:5px 12px;border-radius:999px}
+.ap-link:hover{background:#d3eee0}
+.ap-person .ap-bar{margin:0;flex:1 1 100%}
+.ap-person .ap-bar button{padding:6px 12px;font-size:13px}
 .ap-progress{height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:8px 0 6px}
 .ap-fill{height:100%;background:#f59e0b;border-radius:999px;transition:width .3s}.ap-fill.ok{background:var(--green)}
 .ap-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
@@ -6933,36 +6940,52 @@ $('filter').oninput=render;
 function waNumber(phone){var n=String(phone||'').replace(/[^0-9]/g,'');if(n.charAt(0)==='0')n='234'+n.slice(1);return n.length>=10?n:'';}
 function inDays(n){var d=new Date();d.setDate(d.getDate()+n);d.setHours(9,0,0,0);return d.toISOString();}
 function personRow(name,detail,phone,email,hello,actions){
-  var row=mk('div');row.style.cssText='border-top:1px solid #eee;padding:8px 0';
-  row.appendChild(mk('div',null,name));row.appendChild(mk('div','msg',detail));
+  var row=mk('div','ap-person');
+  var info=mk('div','ap-pinfo');info.appendChild(mk('strong',null,name));info.appendChild(mk('div','ap-sub',detail));row.appendChild(info);
   var msg=mk('span','msg');
-  function link(label,href){var a=mk('a',null,label);a.href=href;a.rel='noopener';if(href.indexOf('http')===0)a.target='_blank';a.style.cssText='margin-right:14px;font-weight:600;display:inline-block;margin-bottom:6px';row.appendChild(a);}
+  var links=mk('div','ap-links');
+  function link(label,href){var a=mk('a','ap-link',label);a.href=href;a.rel='noopener';if(href.indexOf('http')===0)a.target='_blank';links.appendChild(a);}
   var wa=waNumber(phone);
   if(wa){link('WhatsApp','https://wa.me/'+wa+'?text='+encodeURIComponent(hello));link('Call','tel:'+String(phone).replace(/[^0-9+]/g,''));}
   if(email)link('Email','mailto:'+encodeURIComponent(email));
-  row.appendChild(mk('br'));
-  actions.forEach(function(a){
-    var b=mk('button','sec',a.label);b.style.marginRight='6px';
+  if(links.firstChild)row.appendChild(links);
+  var acts=mk('div','ap-bar');
+  actions.forEach(function(a,i){
+    var b=mk('button',i===0?null:'sec',a.label);
     b.onclick=function(){if(a.confirm&&!confirm(a.confirm))return;b.disabled=true;api(a.path,'PATCH',a.body()).then(loadToday).catch(function(e){b.disabled=false;note(msg,e.message,'err');});};
-    row.appendChild(b);
+    acts.appendChild(b);
   });
-  row.appendChild(msg);return row;
+  acts.appendChild(msg);row.appendChild(acts);return row;
 }
 function loadToday(){
   $('listTitle').textContent='Today';$('listMsg').textContent='';$('list').textContent='Loading...';
   api('/api/growth/today','GET').then(function(d){
     if(mode!=='TODAY')return;
     var list=$('list');list.textContent='';
+    var pending=d.messages_to_approve||0;
+    var total=d.new_leads.total+d.follow_ups.total+d.prospects.total+d.posts.total+pending;
+    // Status banner
+    var hero=mk('div','ap-hero '+(total?'off':'on'));var ht=mk('div');
+    ht.appendChild(mk('div','ap-status',total?total+' thing'+(total===1?'':'s')+' need your attention today':'You are all caught up'));
+    ht.appendChild(mk('div','ap-sub',total?'Work down the lists below. Each action updates the same records as Recruitment and Marketing.':'Nothing is waiting. New leads and follow-ups appear here as they come in.'));
+    hero.appendChild(ht);list.appendChild(hero);
+    // Numbers
+    var tiles=mk('div','ap-tiles');tiles.style.marginBottom='14px';
+    [['New leads',d.new_leads.total],['Lead follow-ups',d.follow_ups.total],['Agent follow-ups',d.prospects.total],['Posts due',d.posts.total],['To approve',pending]].forEach(function(x){var b=mk('div','ap-tile'+(x[1]?' bad':''));b.appendChild(mk('div','ap-num',String(x[1])));b.appendChild(mk('div','ap-tl',x[0]));tiles.appendChild(b);});
+    list.appendChild(tiles);
+    if(pending){var pa=mk('div','ap-card');pa.appendChild(mk('h3',null,'Messages waiting for approval'));pa.appendChild(mk('p','ap-sub',pending+' message(s) need your approval before they can be sent. Open Outreach, then Pending approval.'));list.appendChild(pa);}
     function section(title,data,draw){
-      list.appendChild(mk('h2',null,title+' ('+data.total+')'));
-      if(!data.total){list.appendChild(mk('div','msg ok','Nothing waiting.'));return;}
-      data.list.forEach(function(x){list.appendChild(draw(x));});
-      if(data.total>data.list.length)list.appendChild(mk('div','msg','Showing the first '+data.list.length+'. More appear as you clear these.'));
+      var c=mk('div','ap-card');var h=mk('div','ap-planhead');h.appendChild(mk('h3',null,title));h.firstChild.style.flex='1';h.firstChild.style.margin='0';h.appendChild(mk('span','ap-badge'+(data.total?'':' ok'),data.total?String(data.total):'Clear'));c.appendChild(h);
+      list.appendChild(c);
+      if(!data.total){c.appendChild(mk('div','msg ok','Nothing waiting.'));return c;}
+      data.list.forEach(function(x){c.appendChild(draw(x));});
+      if(data.total>data.list.length)c.appendChild(mk('div','msg','Showing the first '+data.list.length+'. More appear as you clear these.'));
+      return c;
     }
     function first(name){return name?' '+String(name).split(' ')[0]:'';}
     function leadRow(x,isNew){
       var url='/api/growth/leads/'+x.id;
-      var detail=[x.segment,'from '+(x.utm_source||x.source),isNew?'received '+new Date(x.created_at).toLocaleDateString():'due '+new Date(x.next_follow_up).toLocaleDateString(),x.phone,x.email].filter(Boolean).join(' | ');
+      var detail=[x.segment,'from '+(x.utm_source||x.source),isNew?'received '+new Date(x.created_at).toLocaleDateString():'due '+new Date(x.next_follow_up).toLocaleDateString(),x.phone,x.email].filter(Boolean).join('  ·  ');
       var actions=[
         {label:isNew?'Contacted':'Done, remind in 3 days',path:url,body:function(){return isNew?{status:'contacted',next_follow_up:inDays(2)}:{next_follow_up:inDays(3)};}},
         {label:'Remind me tomorrow',path:url,body:function(){return {next_follow_up:inDays(1)};}},
@@ -6975,29 +6998,29 @@ function loadToday(){
     section('Lead follow-ups due',d.follow_ups,function(x){return leadRow(x,false);});
     section('Agent and agency follow-ups due',d.prospects,function(x){
       var url='/api/growth/recruit/prospects/'+x.id;
-      return personRow(x.name||x.agency_name||'No name',[x.agency_name,x.stage,'due '+new Date(x.next_follow_up).toLocaleDateString(),x.phone,x.email].filter(Boolean).join(' | '),x.phone,x.email,'Hello'+first(x.name)+', this is GetHome, following up about listing your properties with us.',[
+      return personRow(x.name||x.agency_name||'No name',[x.agency_name,x.stage,'due '+new Date(x.next_follow_up).toLocaleDateString(),x.phone,x.email].filter(Boolean).join('  ·  '),x.phone,x.email,'Hello'+first(x.name)+', this is GetHome, following up about listing your properties with us.',[
         {label:'Done, remind in 3 days',path:url,body:function(){return {next_follow_up:inDays(3)};}},
         {label:'Stop reminding me',path:url,confirm:'Remove the reminder for this contact?',body:function(){return {next_follow_up:null};}}
       ]);
     });
-    section('Posts due',d.posts,function(x){
-      var row=mk('div');row.style.cssText='border-top:1px solid #eee;padding:8px 0';
-      row.appendChild(mk('div',null,(x.title||x.kind)+(x.platform?' / '+x.platform:'')));
-      row.appendChild(mk('div','msg','Planned for '+new Date(x.scheduled_for).toLocaleString()+' | '+x.status));
+    var pc=section('Posts due',d.posts,function(x){
+      var row=mk('div','ap-person');var info=mk('div','ap-pinfo');
+      info.appendChild(mk('strong',null,(x.title||x.kind)+(x.platform?' / '+x.platform:'')));
+      info.appendChild(mk('div','ap-sub','Planned for '+new Date(x.scheduled_for).toLocaleString()+'  ·  '+x.status));row.appendChild(info);
       return row;
     });
-    if(d.posts.total){var go=mk('button',null,'Open Marketing');go.onclick=function(){setTab('MKT');};list.appendChild(go);}
-    if(d.messages_to_approve)list.appendChild(mk('div','msg err',d.messages_to_approve+' message(s) are waiting for your approval before they can be sent.'));
-    list.appendChild(mk('h2',null,'Morning email'));
-    list.appendChild(mk('div','msg','Sends this list and your goal progress to the admin email address once a day.'));
+    if(d.posts.total){var go=mk('button',null,'Open Marketing');go.onclick=function(){setTab('MKT');};var gb=mk('div','ap-bar');gb.style.marginTop='10px';gb.appendChild(go);pc.appendChild(gb);}
+    // Morning email
+    var me=mk('div','ap-card');me.appendChild(mk('h3',null,'Morning email'));me.appendChild(mk('p','ap-sub','Sends this list and your goal progress to the admin email address once a day.'));list.appendChild(me);
+    var mb=mk('div','ap-bar');me.appendChild(mb);
     var hr=mk('select');for(var h=5;h<=20;h++){var o=mk('option',null,(h>12?h-12:h)+':00 '+(h<12?'am':'pm')+' (Nigeria time)');o.value=h;hr.appendChild(o);}
-    hr.value=String(d.email.hour);hr.style.marginRight='6px';
-    var on=mk('button'),msg=mk('div','msg'),state=d.email;
+    hr.value=String(d.email.hour);hr.style.marginBottom='0';
+    var on=mk('button'),msg=mk('span','msg'),state=d.email;
     function paint(){on.textContent=state.enabled?'Stop the morning email':'Send me this every morning';on.className=state.enabled?'sec':'';msg.className=state.enabled?'msg ok':'msg';msg.textContent=state.ready?(state.enabled?'ON.':'OFF.'):'Set ADMIN_EMAIL on Render first.';}
     function save(enabled){api('/api/growth/today/email','PUT',{enabled:enabled,hour:Number(hr.value)}).then(function(r){state=r;paint();}).catch(function(e){note(msg,e.message,'err');});}
     on.onclick=function(){save(!state.enabled);};
     hr.onchange=function(){if(state.enabled)save(true);};
-    paint();[hr,on,msg].forEach(function(e){list.appendChild(e);});
+    paint();[hr,on,msg].forEach(function(e){mb.appendChild(e);});
   }).catch(function(e){$('list').textContent='';$('listMsg').className='msg err';$('listMsg').textContent=e.message;});
 }
 // Goals: this month's targets, progress and pace.
