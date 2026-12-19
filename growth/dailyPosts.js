@@ -22,7 +22,7 @@ const THEMES = {
   shortlet_hosts: { label: 'Shortlet agents', goal: 'agent_recruitment' },
 };
 const DEFAULTS = {
-  enabled: false, hour: 6, platforms: ['instagram', 'facebook', 'whatsapp'], themes: ['customer_traction', 'agent_signups', 'provider_signups', 'services_customers'],
+  enabled: false, hour: 6, options: 1, platforms: ['instagram', 'facebook', 'whatsapp'], themes: ['customer_traction', 'agent_signups', 'provider_signups', 'services_customers'],
   agent_offer: '3 FREE Listings', agent_offer_small: 'on Approval!', whatsapp: '+234 913 064 9368', website: 'trygethome.online',
   tagline: 'Together, let\'s make real estate easier.', slogan: 'Connect. List. Grow.',
 };
@@ -126,30 +126,39 @@ module.exports = function mountDailyPosts(app, db, deps) {
     const day = lagosDay();
     const platforms = (opts.platform ? [opts.platform] : cfg.platforms).filter((p) => PLATFORMS.includes(p));
     let created = 0;
+    const want = opts.add || opts.replaceId ? 1 : Math.min(Math.max(parseInt(cfg.options) || 1, 1), 3);
     for (let pi = 0; pi < platforms.length; pi++) {
       const platform = platforms[pi];
-      if (!opts.force) {
-        const { data: ex } = await db.from('gx_content_items').select('id').eq('platform', platform).contains('context', { daily: true, day }).limit(1);
-        if (ex && ex.length) continue;
+      const { data: have } = await db.from('gx_content_items').select('id, context').eq('platform', platform).contains('context', { daily: true, day }).limit(20);
+      const taken = new Set((have || []).map((r) => r.context && r.context.theme + '|' + r.context.base_headline));
+      const need = opts.add || opts.replaceId ? 1 : Math.max(0, want - (have || []).length);
+      // Every option for a platform differs: a different theme, or another wording of the same theme.
+      const combos = [];
+      themes.forEach((t) => lib[t].forEach((v, vi) => combos.push({ theme: t, vi })));
+      const start = dayNumber() + pi + (opts.shift || 0);
+      if (opts.avoid) taken.add(opts.avoid);
+      let made = 0;
+      for (let k = 0; k < combos.length && made < need; k++) {
+        const c = combos[(start + k) % combos.length];
+        if (opts.theme && themes.includes(opts.theme) && c.theme !== opts.theme) continue;
+        const base = lib[c.theme][c.vi];
+        if (taken.has(c.theme + '|' + base.headline)) continue;
+        const theme = c.theme;
+        const copy = await freshen(base, theme, brand);
+        const goal = THEMES[theme].goal;
+        const qs = 'utm_source=' + platform + '&utm_medium=social&utm_campaign=daily_' + theme;
+        const link = base.link + (base.link.indexOf('?') === -1 ? '?' : '&') + qs;
+        const body = copy.caption + '\n\n' + link + (platform === 'whatsapp' || platform === 'facebook' ? '\nWhatsApp: ' + cfg.whatsapp : '');
+        const tags = platform === 'whatsapp' ? '' : social.finalTags(social.cleanTags([]), social.ruleTags({ text: copy.caption + ' ' + copy.sub, goal }), platform);
+        const poster = {
+          theme, tall: TALL.includes(platform), headline: base.headline, highlight: copy.highlight, headline2: copy.headline2, sub: copy.sub,
+          offer: base.offer, benefits: base.benefits.map((b) => ({ icon: b[0], label: b[1] })), cta: base.cta, website: cfg.website, whatsapp: cfg.whatsapp,
+          tagline: cfg.tagline, slogan: cfg.slogan, hero: (brand.heroes || []).length ? ((start + k) % brand.heroes.length) : null,
+        };
+        poster.headline = copy.headline;
+        const { error } = await db.from('gx_content_items').insert([{ kind: 'social_post', platform, title: 'Daily ' + day + ': ' + THEMES[theme].label, body, hashtags: tags || null, status: 'draft', generated_by: 'ai', link_url: link, created_by: 'daily-posts', context: { daily: true, day, theme, goal, base_headline: base.headline, poster } }]);
+        if (error) console.error('[daily-posts] insert', error.message); else { created++; made++; taken.add(theme + '|' + base.headline); }
       }
-      // Different platforms get different themes on the same day, and every theme comes round in turn.
-      const seed = dayNumber() + pi + (opts.shift || 0);
-      const theme = opts.theme && themes.includes(opts.theme) ? opts.theme : themes[seed % themes.length];
-      const variants = lib[theme];
-      const base = variants[Math.floor(seed / themes.length) % variants.length];
-      const copy = await freshen(base, theme, brand);
-      const goal = THEMES[theme].goal;
-      const qs = 'utm_source=' + platform + '&utm_medium=social&utm_campaign=daily_' + theme;
-      const link = base.link + (base.link.indexOf('?') === -1 ? '?' : '&') + qs;
-      const body = copy.caption + '\n\n' + link + (platform === 'whatsapp' || platform === 'facebook' ? '\nWhatsApp: ' + cfg.whatsapp : '');
-      const tags = platform === 'whatsapp' ? '' : social.finalTags(social.cleanTags([]), social.ruleTags({ text: copy.caption + ' ' + copy.sub, goal }), platform);
-      const poster = {
-        theme, tall: TALL.includes(platform), headline: copy.headline, highlight: copy.highlight, headline2: copy.headline2, sub: copy.sub,
-        offer: base.offer, benefits: base.benefits.map((b) => ({ icon: b[0], label: b[1] })), cta: base.cta, website: cfg.website, whatsapp: cfg.whatsapp,
-        tagline: cfg.tagline, slogan: cfg.slogan, hero: (brand.heroes || []).length ? (seed % brand.heroes.length) : null,
-      };
-      const { error } = await db.from('gx_content_items').insert([{ kind: 'social_post', platform, title: 'Daily ' + day + ': ' + THEMES[theme].label, body, hashtags: tags || null, status: 'draft', generated_by: 'ai', link_url: link, created_by: 'daily-posts', context: { daily: true, day, theme, goal, poster } }]);
-      if (error) console.error('[daily-posts] insert', error.message); else created++;
     }
     return { created };
   }
@@ -187,6 +196,7 @@ module.exports = function mountDailyPosts(app, db, deps) {
       c.hour = Math.min(Math.max(parseInt(b.hour), 0), 22); if (!Number.isFinite(c.hour)) c.hour = DEFAULTS.hour;
       c.platforms = (Array.isArray(b.platforms) ? b.platforms : []).filter((p) => PLATFORMS.includes(p));
       c.themes = (Array.isArray(b.themes) ? b.themes : []).filter((t) => THEMES[t]);
+      c.options = Math.min(Math.max(parseInt(b.options) || 1, 1), 3);
       const txt = (k, n) => { const v = String(b[k] == null ? DEFAULTS[k] : b[k]).trim().slice(0, n); return v || DEFAULTS[k]; };
       c.agent_offer = txt('agent_offer', 40); c.agent_offer_small = txt('agent_offer_small', 40); c.whatsapp = txt('whatsapp', 30); c.website = txt('website', 60); c.tagline = txt('tagline', 80); c.slogan = txt('slogan', 40);
       await setJson(KEY, c, req.admin.email || req.admin.id);
@@ -205,11 +215,12 @@ module.exports = function mountDailyPosts(app, db, deps) {
   router.post('/marketing/daily/run', async (req, res) => {
     const cfg = await loadCfg(); const b = req.body || {};
     if (b.platform || b.theme) {
-      // Regenerate one platform's post: replace today's unposted draft with another theme/variant.
+      // One more option for a platform, or replace one unposted draft with a different version.
       try {
         const day = lagosDay();
-        if (b.platform) await db.from('gx_content_items').delete().eq('platform', b.platform).eq('status', 'draft').contains('context', { daily: true, day });
-        return res.json(await generate(cfg, { platform: b.platform, theme: b.theme, shift: Math.floor(Math.random() * 7) + 1, force: true }));
+        const opts = { platform: b.platform, theme: b.theme, shift: Math.floor(Math.random() * 7) + 1, force: true };
+        if (b.replace_id) { const { data: old } = await db.from('gx_content_items').select('context').eq('id', b.replace_id).maybeSingle(); if (old && old.context) opts.avoid = old.context.theme + '|' + old.context.base_headline; await db.from('gx_content_items').delete().eq('id', b.replace_id).eq('status', 'draft').contains('context', { daily: true, day }); opts.replaceId = b.replace_id; } else opts.add = true;
+        return res.json(await generate(cfg, opts));
       } catch (e) { return res.status(500).json({ error: e.message }); }
     }
     res.json(await tick(true, req.admin.email || req.admin.id));

@@ -7156,14 +7156,15 @@ function loadDaily(){
     var set=mk('div');set.style.cssText='border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:8px 0';
     var en=mk('input');en.type='checkbox';en.checked=cfg.enabled;var enl=mk('label');enl.appendChild(en);enl.appendChild(document.createTextNode(' Make posts automatically every day'));set.appendChild(enl);
     var hr=mk('input');hr.type='number';hr.min=0;hr.max=22;hr.value=cfg.hour;hr.style.cssText='width:70px;margin:0 6px';var hl=mk('div');hl.style.margin='6px 0';hl.appendChild(document.createTextNode('Make them at (Lagos hour, 24h): '));hl.appendChild(hr);set.appendChild(hl);
+    var op1=mk('input');op1.type='number';op1.min=1;op1.max=3;op1.value=cfg.options||1;op1.style.cssText='width:60px;margin:0 6px';var ol=mk('div');ol.style.margin='6px 0';ol.appendChild(document.createTextNode('Options per platform each day (1-3, different posters to choose from): '));ol.appendChild(op1);set.appendChild(ol);
     set.appendChild(mk('div',null,'Platforms'));var pc={};d.platforms.forEach(function(p){var c=mk('input');c.type='checkbox';c.checked=cfg.platforms.indexOf(p)!==-1;pc[p]=c;var l=mk('label',null,' '+p+'   ');l.insertBefore(c,l.firstChild);set.appendChild(l);});
     set.appendChild(mk('div',null,'Themes (they rotate, so each platform gets a different one each day)'));var tc={};d.themes.forEach(function(t){var c=mk('input');c.type='checkbox';c.checked=cfg.themes.indexOf(t.id)!==-1;tc[t.id]=c;var l=mk('label',null,' '+t.label);l.style.display='block';l.insertBefore(c,l.firstChild);set.appendChild(l);});
     function tf(label,key,w){var i=mk('input');i.value=cfg[key]||'';i.style.cssText='width:'+(w||'260px')+';margin:3px 6px 3px 0';var r=mk('div');r.appendChild(mk('span',null,label+' '));r.appendChild(i);set.appendChild(r);return i;}
     var f1=tf('Agent offer (as it appears on posters)','agent_offer'),f2=tf('Small line under the offer','agent_offer_small'),f3=tf('WhatsApp number','whatsapp'),f4=tf('Website','website'),f5=tf('Tagline','tagline','340px'),f6=tf('Slogan under the logo','slogan');
     var sv=mk('button',null,'Save settings'),sm=mk('span','msg');sv.style.marginRight='8px';
-    function cfgBody(){var ps=d.platforms.filter(function(p){return pc[p].checked;}),ts=d.themes.map(function(t){return t.id;}).filter(function(t){return tc[t].checked;});return {enabled:en.checked,hour:Number(hr.value),platforms:ps,themes:ts,agent_offer:f1.value,agent_offer_small:f2.value,whatsapp:f3.value,website:f4.value,tagline:f5.value,slogan:f6.value};}
+    function cfgBody(){var ps=d.platforms.filter(function(p){return pc[p].checked;}),ts=d.themes.map(function(t){return t.id;}).filter(function(t){return tc[t].checked;});return {enabled:en.checked,hour:Number(hr.value),options:Number(op1.value),platforms:ps,themes:ts,agent_offer:f1.value,agent_offer_small:f2.value,whatsapp:f3.value,website:f4.value,tagline:f5.value,slogan:f6.value};}
     sv.onclick=function(){sv.disabled=true;api('/api/growth/marketing/daily','PUT',cfgBody()).then(function(){say(sm,'Saved.','ok');loadDaily();}).catch(function(e){sv.disabled=false;say(sm,e.message,'err');});};
-    var mkNow=mk('button','sec','Make today\\'s posts now');mkNow.onclick=function(){mkNow.disabled=true;say(sm,'Making...');api('/api/growth/marketing/daily','PUT',cfgBody()).then(function(){return api('/api/growth/marketing/daily/run','POST',{});}).then(function(r){say(sm,r.created?r.created+' post(s) made.':(r.note||'Today\\'s posts already exist. Use Another version on a post.'),'ok');loadDaily();}).catch(function(e){mkNow.disabled=false;say(sm,e.message,'err');});};
+    var mkNow=mk('button','sec','Make today\\'s posts now');mkNow.onclick=function(){mkNow.disabled=true;say(sm,'Making...');api('/api/growth/marketing/daily','PUT',cfgBody()).then(function(){return api('/api/growth/marketing/daily/run','POST',{});}).then(function(r){say(sm,r.created?r.created+' post(s) made.':(r.note||'Today\\'s posts already exist. Use Add one more option on a post.'),'ok');loadDaily();}).catch(function(e){mkNow.disabled=false;say(sm,e.message,'err');});};
     set.appendChild(sv);set.appendChild(mkNow);set.appendChild(sm);list.appendChild(set);
     // ---- brand kit ----
     var kit=mk('div');kit.style.cssText='border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:8px 0';
@@ -7191,14 +7192,15 @@ function loadDaily(){
       var ta=mk('textarea');ta.value=it.body;ta.rows=6;ta.style.cssText='width:100%;box-sizing:border-box;margin:6px 0;font-family:inherit';right.appendChild(ta);
       var tg=mk('input');tg.value=it.hashtags||'';tg.placeholder='Hashtags';tg.style.cssText='width:100%;margin-bottom:6px';right.appendChild(tg);
       var msg=mk('span','msg'),cv=null;
-      var dl=mk('button','sec','Download image'),cp=mk('button','sec','Copy caption'),pst=mk('button',null,posted?'Posted (tap to undo)':'Posted'),alt=mk('button','sec','Another version'),del=mk('button','sec','Delete');
-      [dl,cp,pst,alt,del].forEach(function(b){b.style.marginRight='6px';});
+      var dl=mk('button','sec','Download image'),cp=mk('button','sec','Copy caption'),pst=mk('button',null,posted?'Posted (tap to undo)':'Posted'),alt=mk('button','sec','Swap for another'),more=mk('button','sec','Add one more option'),del=mk('button','sec','Delete');
+      [dl,cp,pst,alt,more,del].forEach(function(b){b.style.marginRight='6px';});
+      more.onclick=function(){more.disabled=true;api('/api/growth/marketing/daily/run','POST',{platform:it.platform}).then(function(){loadDaily();}).catch(function(e){more.disabled=false;say(msg,e.message,'err');});};
       dl.onclick=function(){if(!cv)return;dpBlob(cv).then(function(b){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='gethome-'+it.platform+'-'+(it.context&&it.context.day||'post')+'.jpg';document.body.appendChild(a);a.click();a.remove();}).catch(function(e){say(msg,e.message,'err');});};
       cp.onclick=function(){copyText(fullCaption(ta.value,tg.value)).then(function(){say(msg,'Caption copied.','ok');});};
       pst.onclick=function(){pst.disabled=true;api('/api/growth/marketing/content/'+it.id,'PATCH',{status:posted?'draft':'published',body:ta.value,hashtags:tg.value}).then(function(){loadDaily();}).catch(function(e){pst.disabled=false;say(msg,e.message,'err');});};
-      alt.onclick=function(){alt.disabled=true;api('/api/growth/marketing/daily/run','POST',{platform:it.platform}).then(function(){loadDaily();}).catch(function(e){alt.disabled=false;say(msg,e.message,'err');});};
+      alt.onclick=function(){alt.disabled=true;api('/api/growth/marketing/daily/run','POST',{platform:it.platform,replace_id:it.id}).then(function(){loadDaily();}).catch(function(e){alt.disabled=false;say(msg,e.message,'err');});};
       del.onclick=function(){if(confirm('Delete this post?'))api('/api/growth/marketing/content/'+it.id,'DELETE').then(loadDaily).catch(function(e){say(msg,e.message,'err');});};
-      [dl,cp,pst,alt,del,msg].forEach(function(e){right.appendChild(e);});
+      [dl,cp,pst,alt,more,del,msg].forEach(function(e){right.appendChild(e);});
       var pm=mk('div','msg');var stHold=mk('select');var op=mk('option',null,it.status);op.value=it.status;stHold.appendChild(op);var urlHold=mk('input');
       if(acc&&(it.platform==='facebook'||it.platform==='instagram')){right.appendChild(postButtons(it,acc,ta,tg,stHold,urlHold,pm));right.appendChild(pm);}
       right.appendChild(mk('div','msg','Post the picture and caption on '+it.platform+', then tap Posted. Review the words before posting.'));
