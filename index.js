@@ -7087,7 +7087,7 @@ function dpImage(url){
 var DP_ICON={house:'\\uD83C\\uDFE0',shield:'\\uD83D\\uDEE1\\uFE0F',chart:'\\uD83D\\uDCC8',hands:'\\uD83E\\uDD1D'};
 function dpPoster(spec,brand){
   var heroUrl=(spec.hero!=null&&brand.heroes&&brand.heroes[spec.hero])||null;
-  return Promise.all([dpImage(brand.logo_url),dpImage(heroUrl)]).then(function(r){
+  return Promise.all([dpImage(brand.logo_url||'/gethome-pin.png'),dpImage(heroUrl)]).then(function(r){
     var logo=r[0],hero=r[1],W=1080,H=spec.tall?1920:1350,off=spec.tall?285:0;
     var c=document.createElement('canvas');c.width=W;c.height=H;var x=c.getContext('2d');
     var F='"Plus Jakarta Sans","Segoe UI",Roboto,Helvetica,Arial,sans-serif';
@@ -7104,7 +7104,12 @@ function dpPoster(spec,brand){
       x.drawImage(hc,440,40);
     }else{x.fillStyle='rgba(22,163,74,0.10)';x.beginPath();x.arc(W-150,380,330,0,Math.PI*2);x.fill();}
     // logo (the uploaded file, never redrawn)
-    if(logo){var ls=Math.min(430/logo.width,150/logo.height);x.drawImage(logo,60,40,logo.width*ls,logo.height*ls);}
+    if(logo&&logo.width/logo.height<1.5){
+      // a pin on its own: place the name beside it
+      var ps=150/logo.height,pw2=logo.width*ps;x.globalCompositeOperation='multiply';x.drawImage(logo,50,36,pw2,150);x.globalCompositeOperation='source-over';
+      font('900',84);x.fillStyle=DG;x.fillText('Get',50+pw2+10,112);var gw2=x.measureText('Get').width;x.fillText('Home',50+pw2+10+gw2,112);
+      font('700',22);x.fillStyle='#334155';if('letterSpacing' in x)x.letterSpacing='7px';x.fillText('REAL ESTATE LTD',50+pw2+14,150);if('letterSpacing' in x)x.letterSpacing='0px';
+    }else if(logo){var ls=Math.min(430/logo.width,150/logo.height);x.drawImage(logo,60,40,logo.width*ls,logo.height*ls);}
     else{font('900',64);x.fillStyle=DG;x.fillText('GetHome',60,110);font('600',24);x.fillStyle='#475569';x.fillText('Upload your logo in the Brand kit',60,150);}
     if(spec.slogan){font('600',30,true);x.fillStyle=DG;x.fillText(spec.slogan,70,222);}
     // headline block
@@ -7861,7 +7866,8 @@ function drawPoster(c,img,o){
   x.textBaseline='alphabetic';
   var top=o.tall?150:44;
   font('800',50);var g=x.measureText('Get').width,h=x.measureText('Home').width;
-  if(o.logo){var ls=Math.min(360/o.logo.width,84/o.logo.height),lw=o.logo.width*ls,lh=o.logo.height*ls;roundBox(x,48,top,lw+40,lh+28,22,'#ffffff');x.drawImage(o.logo,68,top+14,lw,lh);}
+  if(o.logo&&o.logo.width/o.logo.height<1.5){var ph=84,pw3=o.logo.width*ph/o.logo.height;font('800',50);var g2=x.measureText('Get').width,h2=x.measureText('Home').width;roundBox(x,48,top,pw3+g2+h2+80,112,22,'#ffffff');x.drawImage(o.logo,64,top+14,pw3,ph);x.fillStyle='#0a2240';x.fillText('Get',64+pw3+12,top+66);x.fillStyle='#0a7d4f';x.fillText('Home',64+pw3+12+g2,top+66);}
+  else if(o.logo){var ls=Math.min(360/o.logo.width,84/o.logo.height),lw=o.logo.width*ls,lh=o.logo.height*ls;roundBox(x,48,top,lw+40,lh+28,22,'#ffffff');x.drawImage(o.logo,68,top+14,lw,lh);}
   else{roundBox(x,48,top,g+h+56,88,22,'#ffffff');x.fillStyle='#0a2240';x.fillText('Get',76,top+62);x.fillStyle='#0a7d4f';x.fillText('Home',76+g,top+62);}
   if(o.illustration){font('600',28);var t='AI illustration',tw=x.measureText(t).width;roundBox(x,W-tw-78,top+20,tw+32,50,12,'rgba(0,0,0,0.65)');x.fillStyle='#fff';x.fillText(t,W-tw-62,top+54);}
   var y=H-(o.tall?340:56);
@@ -7877,7 +7883,7 @@ function drawPoster(c,img,o){
 }
 // The real logo from the Brand kit (Daily Posts tab), so listing posters carry the same logo.
 var BRAND_LOGO=null;
-function loadBrandLogo(){return api('/api/growth/marketing/daily','GET').then(function(d){return d.brand&&d.brand.logo_url?dpImage(d.brand.logo_url):null;}).then(function(i){BRAND_LOGO=i;}).catch(function(){});}
+function loadBrandLogo(){return api('/api/growth/marketing/daily','GET').then(function(d){return dpImage((d.brand&&d.brand.logo_url)||'/gethome-pin.png');}).then(function(i){BRAND_LOGO=i;}).catch(function(){});}
 function studioBox(camps){
   loadBrandLogo();
   var box=mk('div');box.appendChild(mk('h2',null,'Make an image or video post'));

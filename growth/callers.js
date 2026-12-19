@@ -268,23 +268,14 @@ module.exports = function mountCallers(app, db) {
       icons: [192, 512].map((s) => ({ src: '/caller-icon.png', sizes: s + 'x' + s, type: 'image/png', purpose: 'any' })),
     }));
   });
-  // The logo is served from this site (phones drop home-screen icons that live on another domain).
-  // It is fetched once from the GetHome website and kept in memory.
-  let iconCache = null;
-  async function getIcon() {
-    if (iconCache && Date.now() - iconCache.at < 6 * 3600 * 1000) return iconCache;
-    for (const u of ['https://trygethome.online/icon-512.png', 'https://trygethome.online/apple-touch-icon.png', 'https://trygethome.online/icon-192.png', 'https://trygethome.online/logo.png']) {
-      try {
-        const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
-        if (r.ok && /image\/png/.test(r.headers.get('content-type') || '')) { iconCache = { buf: Buffer.from(await r.arrayBuffer()), at: Date.now() }; return iconCache; }
-      } catch (e) { /* try the next one */ }
-    }
-    return iconCache;
-  }
-  app.get('/caller-icon.png', async (req, res) => {
-    const icon = await getIcon();
-    if (!icon) return res.status(404).end();
-    res.set('Cache-Control', 'public, max-age=86400').type('image/png').send(icon.buf);
+  // The GetHome pin is shipped with the backend (growth/assets/caller-icon.png) and served from this site, so the
+  // home-screen icon always shows (phones drop icons that live on another domain or that fail to load).
+  const iconBuf = require('fs').readFileSync(require('path').join(__dirname, 'assets', 'caller-icon.png'));
+  // Tight crop of the same pin, used as the default logo on social posters until a full logo is uploaded.
+  const pinBuf = require('fs').readFileSync(require('path').join(__dirname, 'assets', 'gethome-pin.png'));
+  app.get('/gethome-pin.png', (req, res) => { res.set('Cache-Control', 'public, max-age=86400').type('image/png').send(pinBuf); });
+  app.get('/caller-icon.png', (req, res) => {
+    res.set('Cache-Control', 'public, max-age=86400').type('image/png').send(iconBuf);
   });
   app.get('/caller', (req, res) => { res.set('Cache-Control', 'no-store'); res.type('html').send(portalHtml); });
 
