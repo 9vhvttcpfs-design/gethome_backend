@@ -6804,6 +6804,8 @@ nav .group.current .parent{background:var(--navy);color:#fff}
 .ap-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 16px}.ap-bar button{margin:0}
 .ap-run{border-top:1px solid var(--line);padding:8px 0}.ap-when{font-size:13px;font-weight:600;color:#334155}
 .ap-log{font-size:13px;color:var(--muted)}
+.ap-progress{height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:8px 0 6px}
+.ap-fill{height:100%;background:#f59e0b;border-radius:999px;transition:width .3s}.ap-fill.ok{background:var(--green)}
 .ap-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
 .ap-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:13px;background:#f8fafc;cursor:pointer}
 .ap-chip input{margin:0}
@@ -7436,40 +7438,57 @@ function loadCallers(){
   api('/api/growth/callers','GET').then(function(d){
     if(mode!=='CALL')return;
     list.textContent='';
-    var met=d.callers.filter(function(c){return c.active&&c.today.completed;}).length,act=d.callers.filter(function(c){return c.active;}).length;
-    list.appendChild(mk('div','msg','Each active caller is given numbers automatically up to their daily quota (every time they open their page, and every 30 minutes). Callers sign in at /caller on this site. Day = Lagos time.'));
-    list.appendChild(mk('div',null,met+' of '+act+' active callers have finished today. '+d.pool_available+' prospect numbers still available to share.'));
-    var bar=mk('div');bar.style.margin='8px 0';
-    var share=mk('button','sec','Share numbers now'),shareMsg=mk('span','msg');shareMsg.style.marginLeft='8px';
+    function section(title,sub){var s=mk('div','ap-card');s.appendChild(mk('h3',null,title));if(sub)s.appendChild(mk('p','ap-sub',sub));list.appendChild(s);return s;}
+    function field(parent,label,el,help){var f=mk('label','ap-field');f.appendChild(mk('span','ap-lbl',label));f.appendChild(el);if(help)f.appendChild(mk('span','ap-help',help));parent.appendChild(f);return f;}
+    var actv=d.callers.filter(function(c){return c.active;}),met=actv.filter(function(c){return c.today.completed;}).length;
+    function sum(k){return actv.reduce(function(t,c){return t+(c.today[k]||0);},0);}
+
+    // Status banner
+    var hero=mk('div','ap-hero '+(actv.length&&met===actv.length?'on':'off'));var ht=mk('div');
+    ht.appendChild(mk('div','ap-status',actv.length?met+' of '+actv.length+' active caller'+(actv.length===1?'':'s')+' finished today':'No active callers yet'));
+    ht.appendChild(mk('div','ap-sub',d.pool_available.toLocaleString()+' prospect numbers are waiting to be shared.'));
+    hero.appendChild(ht);list.appendChild(hero);
+    list.appendChild(mk('p','ap-sub','Each active caller is given numbers automatically up to their daily quota, every time they open their page and every 30 minutes. Callers sign in at /caller on this site. The day follows Lagos time.'));
+
+    // Today numbers
+    var today=section('Today, all callers');var tiles=mk('div','ap-tiles');
+    [['Calls made',sum('calls')],['Answered',sum('answered')],['Interested',sum('interested')],['Recorded',sum('recordings')],['Talk time (min)',Math.round(sum('talk_seconds')/60)],['Numbers available',d.pool_available]].forEach(function(x){var b=mk('div','ap-tile');b.appendChild(mk('div','ap-num',Number(x[1]).toLocaleString()));b.appendChild(mk('div','ap-tl',x[0]));tiles.appendChild(b);});
+    today.appendChild(tiles);
+    var bar=mk('div','ap-bar');bar.style.marginTop='12px';
+    var share=mk('button',null,'Share numbers now'),shareMsg=mk('span','msg');
     share.onclick=function(){share.disabled=true;api('/api/growth/callers/distribute','POST').then(function(r){say(shareMsg,r.numbers_given+' numbers shared.','ok');loadCallers();}).catch(function(e){share.disabled=false;say(shareMsg,e.message,'err');});};
-    bar.appendChild(share);bar.appendChild(shareMsg);list.appendChild(bar);
-    // Add caller form
-    var add=mk('div');add.style.cssText='border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin:8px 0 14px';
-    add.appendChild(mk('div',null,'Add a caller'));
-    function field(ph,type,w){var i=mk('input');i.placeholder=ph;i.type=type||'text';i.style.cssText='margin:4px 6px 4px 0;width:'+(w||'180px');add.appendChild(i);return i;}
-    var fn=field('Full name'),fe=field('Email','email'),fp=field('Phone (optional)'),fw=field('Password (8+ characters)','text'),fq=field('Numbers per day','number','130px');fq.value=30;fq.min=1;fq.max=500;
-    var addBtn=mk('button',null,'Add caller'),addMsg=mk('div','msg');
+    bar.appendChild(share);bar.appendChild(shareMsg);today.appendChild(bar);
+
+    // Add caller
+    var ad=mk('details','sect');ad.appendChild(mk('summary',null,'+ Add a caller'));var add=mk('div');ad.appendChild(add);list.appendChild(ad);
+    var g=mk('div','ap-grid');add.appendChild(g);
+    function inp(label,type,help){var i=mk('input');i.type=type||'text';return {el:i,f:field(g,label,i,help)};}
+    var fn=inp('Full name').el,fe=inp('Email','email').el,fp=inp('Phone','text','Optional').el,fw=inp('Password','text','8 or more characters').el,fq=inp('Numbers per day','number','Daily quota').el;fq.value=30;fq.min=1;fq.max=500;
+    var abar=mk('div','ap-bar');abar.style.marginTop='10px';var addBtn=mk('button',null,'Add caller'),addMsg=mk('span','msg');abar.appendChild(addBtn);abar.appendChild(addMsg);add.appendChild(abar);
     addBtn.onclick=function(){addBtn.disabled=true;say(addMsg,'Adding...');
-      api('/api/growth/callers','POST',{full_name:fn.value,email:fe.value,phone:fp.value,password:fw.value,daily_quota:Number(fq.value)}).then(function(r){loadCallers();}).catch(function(e){addBtn.disabled=false;say(addMsg,e.message,'err');});};
-    add.appendChild(mk('br'));add.appendChild(addBtn);add.appendChild(addMsg);list.appendChild(add);
-    if(!d.callers.length){list.appendChild(mk('div','msg','No callers yet.'));return;}
+      api('/api/growth/callers','POST',{full_name:fn.value,email:fe.value,phone:fp.value,password:fw.value,daily_quota:Number(fq.value)}).then(function(){loadCallers();}).catch(function(e){addBtn.disabled=false;say(addMsg,e.message,'err');});};
+
+    // Callers
+    var cs=section('Callers',d.callers.length?'Set each quota, see progress for today and read their call records.':'');
+    if(!d.callers.length)cs.appendChild(mk('div','msg','No callers yet. Use Add a caller above.'));
     d.callers.forEach(function(c){
-      var box=mk('div');box.style.cssText='border-top:1px solid #eee;padding:10px 0';
-      var head=mk('div',null,c.full_name+(c.active?'':' (inactive)'));head.style.fontWeight='600';box.appendChild(head);
-      box.appendChild(mk('div','msg',c.email+(c.phone?' - '+c.phone:'')+(c.last_login_at?' - last sign-in '+new Date(c.last_login_at).toLocaleString():' - has not signed in yet')));
-      var t=c.today;
-      var st=mk('div',null,'Today: '+t.calls+' of '+t.target+' calls - '+(c.active?(t.completed?'COMPLETED':'not finished'):'inactive')+' ('+t.answered+' answered, '+t.interested+' interested, '+t.recordings+' recorded, '+Math.round(t.talk_seconds/60)+' min talk time)');
-      st.style.color=!c.active?'#64748b':(t.completed?'#15803d':'#b45309');box.appendChild(st);
-      box.appendChild(mk('div','msg',c.waiting+' numbers waiting - target met on '+c.days_met_7+' of the last 7 days'));
-      var q=mk('input');q.type='number';q.min=1;q.max=500;q.value=c.daily_quota;q.style.cssText='width:90px;margin:6px 6px 6px 0';
+      var t=c.today,card=mk('div','ap-plan'+(c.active?'':' paused'));
+      var head=mk('div','ap-planhead');head.appendChild(mk('strong',null,c.full_name));
+      head.appendChild(mk('span','ap-badge'+(c.active&&t.completed?' ok':''),!c.active?'Inactive':(t.completed?'Finished today':'In progress')));card.appendChild(head);
+      card.appendChild(mk('div','ap-sub',c.email+(c.phone?'  ·  '+c.phone:'')+(c.last_login_at?'  ·  last sign-in '+new Date(c.last_login_at).toLocaleString():'  ·  has not signed in yet')));
+      var pct=Math.min(100,t.target?Math.round(t.calls*100/t.target):0);
+      var pb=mk('div','ap-progress');var fill=mk('div','ap-fill'+(t.completed?' ok':''));fill.style.width=pct+'%';pb.appendChild(fill);card.appendChild(pb);
+      card.appendChild(mk('div','ap-sub',t.calls+' of '+t.target+' calls  ·  '+t.answered+' answered  ·  '+t.interested+' interested  ·  '+t.recordings+' recorded  ·  '+Math.round(t.talk_seconds/60)+' min talk time'));
+      card.appendChild(mk('div','ap-sub',c.waiting+' numbers waiting  ·  target met on '+c.days_met_7+' of the last 7 days'+(c.history.length?'  ·  recent days: '+c.history.map(function(x){return x.day.slice(5)+' '+x.calls+'/'+c.daily_quota;}).join(', '):'')));
+      var q=mk('input');q.type='number';q.min=1;q.max=500;q.value=c.daily_quota;q.style.width='90px';
+      var qw=mk('label','ap-inline');qw.appendChild(mk('span',null,'Daily quota'));qw.appendChild(q);
       var saveQ=mk('button','sec','Save quota'),tog=mk('button','sec',c.active?'Deactivate':'Activate'),pw=mk('button','sec','Reset password'),rec=mk('button','sec','Call records'),m=mk('span','msg');
-      saveQ.style.marginRight=tog.style.marginRight=pw.style.marginRight=rec.style.marginRight='6px';
+      var ctl=mk('div','ap-bar');[qw,saveQ,tog,pw,rec,m].forEach(function(e){ctl.appendChild(e);});card.appendChild(ctl);
       function patch(body,ok){api('/api/growth/callers/'+c.id,'PATCH',body).then(function(){say(m,ok,'ok');loadCallers();}).catch(function(e){say(m,e.message,'err');});}
       saveQ.onclick=function(){patch({daily_quota:Number(q.value)},'Saved.');};
       tog.onclick=function(){if(c.active&&!confirm('Deactivate '+c.full_name+'? They are signed out and their waiting numbers go back to the pool.'))return;patch({active:!c.active},'Updated.');};
       pw.onclick=function(){var v=prompt('New password for '+c.full_name+' (8+ characters):');if(v)patch({password:v},'Password changed.');};
-      box.appendChild(q);box.appendChild(saveQ);box.appendChild(tog);box.appendChild(pw);box.appendChild(rec);box.appendChild(m);
-      var recs=mk('div');box.appendChild(recs);
+      var recs=mk('div');card.appendChild(recs);
       rec.onclick=function(){
         if(recs.firstChild){recs.textContent='';return;}
         recs.textContent='Loading...';
@@ -7477,16 +7496,16 @@ function loadCallers(){
           recs.textContent='';
           if(!r.calls.length){recs.appendChild(mk('div','msg','No calls logged in the last 14 days.'));return;}
           r.calls.forEach(function(k){
-            var p=k.prospect||{};var row=mk('div');row.style.cssText='border-top:1px dashed #e2e8f0;padding:6px 0;font-size:13px';
-            row.appendChild(mk('div',null,k.day+' - '+(p.agency_name||p.name||'Unnamed')+(p.category&&p.category!=='other'?' ['+p.category.replace(/_/g,' ')+']':'')+' ('+(p.phone||'no number')+') - '+(OUT[k.outcome]||k.outcome)+(k.duration_seconds!=null?' - '+Math.round(k.duration_seconds/60*10)/10+' min'+(k.duration_seconds>60?' (OVER 1 MIN)':''):'')));
-            if(k.notes)row.appendChild(mk('div','msg',k.notes));
+            var p=k.prospect||{};var row=mk('div','ap-run');
+            row.appendChild(mk('div','ap-when',k.day+'  ·  '+(p.agency_name||p.name||'Unnamed')+(p.category&&p.category!=='other'?' ['+p.category.replace(/_/g,' ')+']':'')));
+            row.appendChild(mk('div','ap-log',(p.phone||'no number')+'  ·  '+(OUT[k.outcome]||k.outcome)+(k.duration_seconds!=null?'  ·  '+Math.round(k.duration_seconds/60*10)/10+' min'+(k.duration_seconds>60?' (OVER 1 MIN)':''):'')));
+            if(k.notes)row.appendChild(mk('div','ap-log',k.notes));
             if(k.has_recording){var pl=mk('button','sec','Play recording');pl.onclick=function(){pl.disabled=true;api('/api/growth/callers/recording/'+k.id,'GET').then(function(u){pl.disabled=false;var a=row.querySelector('audio');if(a)a.remove();var au=document.createElement('audio');au.controls=true;au.src=u.url;au.style.cssText='display:block;margin-top:4px;width:100%';row.appendChild(au);au.play().catch(function(){});}).catch(function(e){pl.disabled=false;say(m,e.message,'err');});};row.appendChild(pl);}
             recs.appendChild(row);
           });
         }).catch(function(e){recs.textContent='';say(m,e.message,'err');});
       };
-      if(c.history.length){var h=mk('div','msg','Recent days: '+c.history.map(function(x){return x.day.slice(5)+' '+x.calls+'/'+c.daily_quota;}).join(' | '));box.appendChild(h);}
-      list.appendChild(box);
+      cs.appendChild(card);
     });
   }).catch(function(e){$('list').textContent='';$('listMsg').className='msg err';$('listMsg').textContent=e.message;});
 }
