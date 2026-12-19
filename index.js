@@ -7309,9 +7309,10 @@ function loadAutopilot(){
         var n=num(p.daily_new||30,5,150);
         var fu=num(p.followups===undefined?1:p.followups,0,2);
         var fd=num(p.followup_days||4,1,30);
+        var rc=num(p.recheck_days===undefined?7:p.recheck_days,0,30);
         field(g,'Audience',a);field(g,'State',st);field(g,'City',ci);
-        field(g,'New prospects per day',n);field(g,'Follow-ups',fu,'0 to 2 reminders');field(g,'Days between follow-ups',fd);
-        a.onchange=function(){p.audience=a.value;};st.oninput=function(){p.state=st.value;};ci.oninput=function(){p.city=ci.value;};n.oninput=function(){p.daily_new=Number(n.value);};fu.oninput=function(){p.followups=Number(fu.value);};fd.oninput=function(){p.followup_days=Number(fd.value);};
+        field(g,'New prospects per day',n);field(g,'Follow-ups',fu,'0 to 2 reminders');field(g,'Days between follow-ups',fd);field(g,'Final check-in after (days)',rc,'One more email this many days after the last one if they have not signed up. 0 = off');
+        a.onchange=function(){p.audience=a.value;};st.oninput=function(){p.state=st.value;};ci.oninput=function(){p.city=ci.value;};n.oninput=function(){p.daily_new=Number(n.value);};fu.oninput=function(){p.followups=Number(fu.value);};fd.oninput=function(){p.followup_days=Number(fd.value);};rc.oninput=function(){p.recheck_days=Number(rc.value);};
         act.onchange=function(){p.active=act.checked;card.className='ap-plan'+(p.active===false?' paused':'');};
         rm.onclick=function(){plans.splice(i,1);drawPlans();};
         plansBox.appendChild(card);
@@ -7319,7 +7320,7 @@ function loadAutopilot(){
       if(!plans.length)plansBox.appendChild(mk('div','msg','No plans yet. Add one, for example Movers in Lagos.'));
     }
     drawPlans();
-    var addP=mk('button','sec','+ Add a plan');addP.onclick=function(){plans.push({audience:d.audiences[0].id,state:'',city:'',daily_new:30,followups:1,followup_days:4,active:true,id:null});drawPlans();};
+    var addP=mk('button','sec','+ Add a plan');addP.onclick=function(){plans.push({audience:d.audiences[0].id,state:'',city:'',daily_new:30,followups:1,followup_days:4,recheck_days:7,active:true,id:null});drawPlans();};
     s3.appendChild(addP);
 
     // Actions

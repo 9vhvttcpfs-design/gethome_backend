@@ -22,6 +22,8 @@ function copyFor(audience) {
       key: audience,
       s1: 'Get more customers for your ' + what + ' business on GetHome',
       b1: 'Hello {{contact_name}},\n\nI am writing from GetHome, a Nigerian property platform. Our GetHome Services marketplace connects people who need ' + what + ' with trusted local providers, and we are inviting businesses like {{business_name}}{{in_location}} to join.\n\nYou choose the services you offer, set your own prices or send quotes, and upload photos of your work for customers to see. Our team approves every provider, so customers know who they are booking.\n\nRegister here: {{link}}\n\nIf this is not relevant to you, just reply or use the unsubscribe link below and we will not contact you again.\n\nKind regards,\n{{sender_name}}',
+      s3: 'Still interested in GetHome Services, {{business_name}}?',
+      b3: 'Hello {{contact_name}},\n\nIt has been a little while since I first wrote about joining GetHome Services as a ' + what + ' provider. Customers in your area are already asking for ' + what + ' on GetHome, and registration is free to start: {{link}}\n\nIf the timing was not right before, this is a good moment to take another look. If you are not interested, reply or use the unsubscribe link below and we will stop.\n\nKind regards,\n{{sender_name}}',
       s2: 'Following up: GetHome Services for {{business_name}}',
       b2: 'Hello {{contact_name}},\n\nA quick follow-up on my earlier email about joining GetHome Services as a ' + what + ' provider. Registration is free to start and takes a few minutes: {{link}}\n\nIf you are not interested, reply or use the unsubscribe link below and we will stop.\n\nKind regards,\n{{sender_name}}',
     };
@@ -30,6 +32,8 @@ function copyFor(audience) {
     key: 'agents',
     s1: 'List your properties on GetHome, {{business_name}}',
     b1: 'Hello {{contact_name}},\n\nI am writing from GetHome, the Nigerian property marketplace that connects seekers with verified agents and agencies. We are inviting {{business_name}}{{in_location}} to list properties with us.\n\nRegister here: {{link}}\n\nIf this is not relevant to you, just reply or use the unsubscribe link below and we will not contact you again.\n\nKind regards,\n{{sender_name}}',
+    s3: 'Still interested in listing on GetHome, {{business_name}}?',
+    b3: 'Hello {{contact_name}},\n\nIt has been a little while since I first wrote about listing properties on GetHome. Seekers are searching for properties in your area every day, and registration takes only a few minutes: {{link}}\n\nIf the timing was not right before, this is a good moment to take another look. If this is not relevant, reply or use the unsubscribe link below and we will not contact you again.\n\nKind regards,\n{{sender_name}}',
     s2: 'Following up: GetHome for {{business_name}}',
     b2: 'Hello {{contact_name}},\n\nI am following up on my earlier email about listing properties on GetHome. You can register here: {{link}}\n\nIf this is not relevant, reply or use the unsubscribe link below and we will not contact you again.\n\nKind regards,\n{{sender_name}}',
   };
@@ -57,30 +61,36 @@ module.exports = function mountAutopilot(app, db, deps) {
     if (!AUDIENCES.includes(audience) && !ST.SERVICES[audience]) return { error: 'Unknown audience' };
     const state = clip(p.state, 60); if (!state) return { error: 'Every plan needs a state' };
     const id = (old && old.id) || ('p' + Math.random().toString(36).slice(2, 10));
-    return { plan: { id, audience, state, city: clip(p.city, 60), daily_new: Math.min(Math.max(parseInt(p.daily_new) || 30, 5), 150), followups: Math.min(Math.max(p.followups === undefined || p.followups === '' ? 1 : parseInt(p.followups) || 0, 0), 2), followup_days: Math.min(Math.max(parseInt(p.followup_days) || 4, 1), 30), active: p.active !== false, campaign_id: (old && old.campaign_id) || null } };
+    return { plan: { id, audience, state, city: clip(p.city, 60), daily_new: Math.min(Math.max(parseInt(p.daily_new) || 30, 5), 150), followups: Math.min(Math.max(p.followups === undefined || p.followups === '' ? 1 : parseInt(p.followups) || 0, 0), 2), followup_days: Math.min(Math.max(parseInt(p.followup_days) || 4, 1), 30), recheck_days: (() => { const v = p.recheck_days === undefined || p.recheck_days === '' || p.recheck_days === null ? 7 : parseInt(p.recheck_days) || 0; return v <= 0 ? 0 : Math.min(Math.max(v, 3), 30); })(), active: p.active !== false, campaign_id: (old && old.campaign_id) || null } };
   }
   const planLabel = (p) => (ST.SERVICES[p.audience] ? ST.SERVICES[p.audience].label : p.audience === 'both' ? 'Agents and agencies' : p.audience === 'agent' ? 'Individual agents' : 'Agencies') + ' in ' + (p.city ? p.city + ', ' : '') + p.state;
 
-  function stepsFor(plan, inviteId, followId) {
+  function stepsFor(plan, inviteId, followId, checkId) {
     const n = plan.followups === undefined ? 1 : plan.followups, d = plan.followup_days || 4;
     const steps = [{ step: 1, channel: 'email', template_id: inviteId, delay_days: 0 }];
     for (let i = 0; i < n; i++) steps.push({ step: i + 2, channel: 'email', template_id: followId, delay_days: d });
+    // One last check-in after a quiet spell, only if they still have not signed up (replies, opt-outs and sign-ups stop the sequence).
+    if (plan.recheck_days > 0 && checkId) steps.push({ step: steps.length + 1, channel: 'email', template_id: checkId, delay_days: plan.recheck_days });
     return steps;
   }
   // Keep the sequence in step with the plan's follow-up settings (they can be changed at any time).
   async function syncSequence(plan, camp) {
     const { data: seq } = await db.from('gx_sequences').select('*').eq('id', camp.sequence_id).maybeSingle();
     if (!seq || !(seq.steps || []).length) return;
-    const first = seq.steps[0].template_id, follow = (seq.steps[1] && seq.steps[1].template_id) || null;
-    let followId = follow;
-    if (!followId && (plan.followups === undefined ? 1 : plan.followups) > 0) {
-      const t = copyFor(plan.audience);
-      const { data } = await db.from('gx_message_templates').insert([{ name: 'Autopilot follow-up: ' + t.key, channel: 'email', prospect_type: null, subject: t.s2, body: t.b2, created_by: 'autopilot' }]).select().single();
-      followId = data && data.id;
-    }
-    const want = stepsFor(plan, first, followId);
-    if (JSON.stringify(want) === JSON.stringify(seq.steps)) return;
-    await db.from('gx_sequences').update({ steps: want, max_attempts: want.length }).eq('id', seq.id);
+    const { data: tpls } = await db.from('gx_message_templates').select('id, name').in('id', seq.steps.map((x) => x.template_id));
+    const nameOf = (id) => ((tpls || []).find((x) => x.id === id) || {}).name || '';
+    const find = (re) => (seq.steps.find((x) => re.test(nameOf(x.template_id))) || {}).template_id || null;
+    const first = seq.steps[0].template_id;
+    const t = copyFor(plan.audience);
+    const create = async (name, subject, body) => { const { data } = await db.from('gx_message_templates').insert([{ name, channel: 'email', prospect_type: null, subject, body, created_by: 'autopilot' }]).select().single(); return data && data.id; };
+    let followId = find(/^Autopilot follow-up/), checkId = find(/^Autopilot check-in/);
+    if (!followId && (plan.followups === undefined ? 1 : plan.followups) > 0) followId = await create('Autopilot follow-up: ' + t.key, t.s2, t.b2);
+    if (!checkId && plan.recheck_days > 0) checkId = await create('Autopilot check-in: ' + t.key, t.s3, t.b3);
+    const want = stepsFor(plan, first, followId, checkId);
+    if (JSON.stringify(want) !== JSON.stringify(seq.steps)) await db.from('gx_sequences').update({ steps: want, max_attempts: want.length }).eq('id', seq.id);
+    // The sender never goes past the max_email_attempts setting (default 2), so raise it to fit this sequence.
+    const { data: cap } = await db.from('gx_settings').select('value').eq('key', 'max_email_attempts').maybeSingle();
+    if ((Number(cap && cap.value) || 2) < want.length) await setJson('max_email_attempts', want.length, 'autopilot');
   }
 
   // Each plan gets its own templates, sequence (invite + one follow-up after 4 days) and campaign, created once.
@@ -97,7 +107,8 @@ module.exports = function mountAutopilot(app, db, deps) {
     };
     const a = await mk('Autopilot invite: ' + t.key, t.s1, t.b1);
     const b = await mk('Autopilot follow-up: ' + t.key, t.s2, t.b2);
-    const steps = stepsFor(plan, a.id, b.id);
+    const c = plan.recheck_days > 0 ? await mk('Autopilot check-in: ' + t.key, t.s3, t.b3) : null;
+    const steps = stepsFor(plan, a.id, b.id, c && c.id);
     const { data: seq, error: e2 } = await db.from('gx_sequences').insert([{ name: 'Autopilot: ' + t.key, steps, max_attempts: steps.length, created_by: 'autopilot' }]).select().single();
     if (e2) throw new Error('sequence: ' + e2.message);
     const row = { name: 'Autopilot: ' + planLabel(plan), channel: 'email', target_type: ST.SERVICES[plan.audience] ? 'agency' : plan.audience, state: plan.state, city: plan.city, sequence_id: seq.id, daily_send_limit: 100, approval_required: !cfg.auto_send, status: 'active', started_at: new Date().toISOString(), created_by: 'autopilot' };
