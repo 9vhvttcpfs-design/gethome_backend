@@ -342,9 +342,11 @@ async function getGhaSalaryDue(ghaId, month, settings) {
   var s = settings || await getGhaSalarySettings();
   var byGha = await ghaQualifiedByMonth(month);
   var qualified = byGha[ghaId] || 0;
-  const { data: g } = await adminClient.from('gha_agents').select('created_at').eq('id', ghaId).maybeSingle();
+  const { data: g } = await adminClient.from('gha_agents').select('created_at, status').eq('id', ghaId).maybeSingle();
   var first = isGhaFirstMonth(g && g.created_at, month);
   var calc = calcGhaSalary(qualified, s, first);
+  // A deactivated or closed GHA earns no salary or bonus.
+  if (g && g.status === 'inactive') calc = { earned: 0, basic: 0, bonus: 0, target: calc.target, target_met: false };
   const { data: rec } = await adminClient
     .from('staff_payments')
     .select('salary_amount')
@@ -2814,7 +2816,9 @@ app.get('/api/sa/search-agent', async (req, res) => {
     // Location check - only enforce if the SA has any location configured
     const saLoc = (saRecord?.location || '').toLowerCase().trim();
     const saWords = saLoc.split(/[\s,]+/).filter(w => w.length > 2);
-    if (saWords.length > 0 || (saLocations && saLocations.length > 0)) {
+    // GHAs can take on agents from any state in Nigeria, so the service-area check is off.
+    const ENFORCE_SA_SERVICE_AREA = false;
+    if (ENFORCE_SA_SERVICE_AREA && (saWords.length > 0 || (saLocations && saLocations.length > 0))) {
       const agentCity = (foundAgent.city || '').toLowerCase().trim();
       const agentState = (foundAgent.state || '').toLowerCase().trim();
       const agentAddress = (foundAgent.office_address || '').toLowerCase().trim();
@@ -3490,7 +3494,7 @@ app.get('/api/gha/my-agents', verifyStaffToken, async (req, res) => {
     console.log('GHA fetching agents - gha_code:', ghaCode);
     const { data: agents, error } = await adminClient
       .from('profiles')
-      .select('id, full_name, email, phone, status, verification_level, gha_code, gha_id, sa_id, office_address, city, experience, specialty, nin_number, cac_number, about, gha_verified, subscription_tier, subscription_end, created_at')
+      .select('id, full_name, email, phone, status, verification_level, gha_code, gha_id, sa_id, office_address, city, state, experience, specialty, nin_number, cac_number, about, gha_verified, subscription_tier, subscription_end, created_at')
       .eq('gha_code', ghaCode)
       .eq('role', 'agent')
       .order('created_at', { ascending: false });
@@ -4787,9 +4791,9 @@ app.post('/api/admin/deactivate-gha', async (req, res) => {
     if (ghaErr) throw ghaErr;
     await expireStaffSessions(gha_id, 'GHA');
 
-    const { data: unassignedAgents, error: agentErr } = await serviceClient
-      .from('profiles').update({ gha_id: null }).eq('gha_id', gha_id).select('id, full_name, email');
-    if (agentErr) throw agentErr;
+    // Agents stay linked: a deactivation is temporary. Subscriptions they make while the GHA is
+    // inactive earn the GHA nothing (see isGhaEarning); the link resumes when the GHA is reactivated.
+    const unassignedAgents = [];
 
     if (gha.email) {
       setImmediate(async function() {
@@ -4817,9 +4821,7 @@ https://trygethome.online`);
 
 GHA ${gha.gha_code || gha_id} (${gha.full_name || ''}) has been deactivated by admin.
 
-${(unassignedAgents || []).length} agent(s) under this GHA have been unassigned and are now available for reassignment to another GHA.
-
-Please log in to your SA dashboard to reassign them.
+Their agents stay linked to the GHA, but subscriptions made while the GHA is deactivated do not earn the GHA any commission.
 
 The GetHome Team
 https://trygethome.online`);
@@ -4955,20 +4957,20 @@ app.post('/api/admin/close-gha', async (req, res) => {
     if (!admin) return res.status(401).json({ error: 'Unauthorized' });
 
     const { gha_id, target_gha_id } = req.body;
-    if (!gha_id || !target_gha_id) return res.status(400).json({ error: 'gha_id and target_gha_id are required' });
+    if (!gha_id) return res.status(400).json({ error: 'gha_id is required' });
     if (gha_id === target_gha_id) return res.status(400).json({ error: 'target_gha_id must be different from gha_id' });
 
     const [{ data: gha }, { data: targetGha }] = await Promise.all([
       serviceClient.from('gha_agents').select('email, full_name, gha_code, sa_id').eq('id', gha_id).single(),
-      serviceClient.from('gha_agents').select('email, full_name, gha_code, sa_id').eq('id', target_gha_id).single(),
+      target_gha_id ? serviceClient.from('gha_agents').select('email, full_name, gha_code, sa_id').eq('id', target_gha_id).single() : Promise.resolve({ data: null }),
     ]);
     if (!gha) return res.status(404).json({ error: 'GHA not found' });
-    if (!targetGha) return res.status(404).json({ error: 'Target GHA not found' });
+    if (target_gha_id && !targetGha) return res.status(404).json({ error: 'Target GHA not found' });
 
     // Transfer all agents to the target GHA (also update sa_id to target GHA's sa_id)
     const { data: transferredAgents, error: agentTransferErr } = await serviceClient
       .from('profiles')
-      .update({ gha_id: target_gha_id, sa_id: targetGha.sa_id })
+      .update(targetGha ? { gha_id: target_gha_id, sa_id: targetGha.sa_id } : { gha_id: null, sa_id: null })
       .eq('gha_id', gha_id)
       .select('id, full_name, email');
     if (agentTransferErr) throw agentTransferErr;
@@ -4987,14 +4989,14 @@ app.post('/api/admin/close-gha', async (req, res) => {
 
 Your GetHome GHA account (${gha.gha_code || ''}) has been closed by admin.
 
-All agents under your account have been transferred to GHA ${targetGha.gha_code || target_gha_id}.
+${targetGha ? 'All agents under your account have been transferred to GHA ' + (targetGha.gha_code || target_gha_id) + '.' : 'Your agents remain on GetHome but are no longer linked to a GHA.'}
 
 If you believe this is an error, please contact GetHome support.
 
 The GetHome Team
 https://trygethome.online`);
         }
-        if (targetGha.email) {
+        if (targetGha && targetGha.email) {
           await sendCustomerEmail(targetGha.email, 'GetHome - Agents Transferred to Your GHA Account',
 `Hello ${targetGha.full_name || 'GHA'},
 
@@ -5570,6 +5572,7 @@ app.post('/api/sa/confirm-inspection', verifyStaffToken, async (req, res) => {
       .update({ status: 'confirmed', sa_confirmed: true, sa_confirmed_at: new Date().toISOString() })
       .eq('id', inspection_id);
     if (error) throw error;
+    await stopGhaFeeIfInactive(inspection_id);
 
     console.log('Inspection confirmed:', inspection_id, '| SA:', saId, '| GHA:', inspection.gha_id);
 
@@ -6149,6 +6152,7 @@ app.post('/api/admin/confirm-inspection', async (req, res) => {
       .update({ status: 'confirmed', sa_confirmed: true, sa_confirmed_at: new Date().toISOString() })
       .eq('id', inspection_id);
     if (updateErr) throw updateErr;
+    await stopGhaFeeIfInactive(inspection_id);
 
     const { data: inspection } = await serviceClient
       .from('inspections')
@@ -10539,6 +10543,29 @@ app.post('/api/properties/:id/feature-payment', async (req, res) => {
 // Shared staff-earnings creator - called from BOTH the subscription and unlimited_plan
 // webhook branches so there is exactly one tested path for GHA/SA commission rows.
 // Every failure is logged with the Supabase error code; nothing fails silently.
+// A deactivated or closed GHA earns nothing on subscriptions made while they are inactive.
+async function isGhaEarning(ghaId) {
+  if (!ghaId) return false;
+  const { data } = await adminClient.from('gha_agents').select('status').eq('id', ghaId).maybeSingle();
+  return !data || data.status !== 'inactive';
+}
+
+async function isSaEarning(saId) {
+  if (!saId) return false;
+  const { data } = await adminClient.from('service_agents').select('status').eq('id', saId).maybeSingle();
+  return !data || data.status !== 'inactive';
+}
+
+// An inspection confirmed while its GHA is deactivated/closed pays the GHA no inspection fee.
+async function stopGhaFeeIfInactive(inspectionId) {
+  try {
+    const { data: insp } = await adminClient.from('inspections').select('gha_id').eq('id', inspectionId).maybeSingle();
+    if (insp && insp.gha_id && !(await isGhaEarning(insp.gha_id))) {
+      await adminClient.from('inspections').update({ gha_accompanied: false }).eq('id', inspectionId);
+    }
+  } catch (e) { console.error('stopGhaFeeIfInactive error:', e.message); }
+}
+
 async function createStaffEarnings(agentId, paymentAmount, paymentReference, planType) {
   try {
     var monthYear = getBillingMonth();
@@ -10590,8 +10617,10 @@ async function createStaffEarnings(agentId, paymentAmount, paymentReference, pla
 
     console.log('createStaffEarnings - agent:', agent.email, '| amount:', paymentAmount, '| ref:', ref, '| month:', monthYear);
 
-    // GHA earnings
-    if (agent.gha_id) {
+    // GHA earnings (none while the GHA is deactivated or closed)
+    var ghaCountsThis = agent.gha_id ? await isGhaEarning(agent.gha_id) : false;
+    if (agent.gha_id && !ghaCountsThis) console.log('createStaffEarnings: GHA', agent.gha_id, 'is inactive - no GHA commission for', ref);
+    if (agent.gha_id && ghaCountsThis) {
       var ghaRate = await getStaffCommissionRate(agent.gha_id, 'GHA');
       var ghaComm = Math.round(paymentAmount * (ghaRate / 100));
 
@@ -10625,8 +10654,10 @@ async function createStaffEarnings(agentId, paymentAmount, paymentReference, pla
       }
     }
 
-    // SA earnings
-    if (agent.sa_id) {
+    // SA earnings (none while the SA, or the agent's GHA, is deactivated or closed)
+    var saCountsThis = agent.sa_id ? (await isSaEarning(agent.sa_id)) && (!agent.gha_id || ghaCountsThis) : false;
+    if (agent.sa_id && !saCountsThis) console.log('createStaffEarnings: SA/GHA inactive - no SA commission for', ref);
+    if (agent.sa_id && saCountsThis) {
       var saRate = await getStaffCommissionRate(agent.sa_id, 'SA');
       var saComm = Math.round(paymentAmount * (saRate / 100));
 
@@ -11648,6 +11679,8 @@ app.get('/api/admin/monthly-history', async (req, res) => {
       .from('gha_agents')
       .select('id, gha_code, full_name, sa_id');
 
+    var histSalarySettings = await getGhaSalarySettings();
+    var histQualifiedMap = await ghaQualifiedByMonth(month);
     var ghaSummaries = await Promise.all((ghas || []).map(async function(gha) {
       // Get earnings for agents under this GHA
       const { data: ghaEarn } = await adminClient
@@ -11731,6 +11764,9 @@ app.get('/api/admin/monthly-history', async (req, res) => {
         inspection_done: inspCount,
         total_agents: ghaStats.total_agents,
         active_subscriptions: ghaStats.active_subscriptions,
+        qualified_agents: histQualifiedMap[gha.id] || 0,
+        recruit_bonus_each: histSalarySettings.bonus,
+        recruit_bonus: (histQualifiedMap[gha.id] || 0) * histSalarySettings.bonus,
         earnings: ghaEarn || [],
       };
     }));
@@ -12126,6 +12162,8 @@ app.get('/api/gha/monthly-history', async (req, res) => {
       .order('month_year', { ascending: false });
     var ghaAvailableMonths = [...new Set((ghaMonthsData || []).map(function(r) { return r.month_year; }))];
 
+    var ghaSalaryHist = await getGhaSalaryDue(session.staff_id, month);
+
     console.log('GHA monthly history', month, '| earnings rows:', (allGhaEarnings || []).length, '| total commission:', ghaPaid + ghaUnpaid);
 
     res.json({
@@ -12138,7 +12176,10 @@ app.get('/api/gha/monthly-history', async (req, res) => {
         pending_commission: ghaUnpaid,
         paid_commission: ghaPaid,
         agent_count: ghaAgentSnapshots.length,
+        qualified_agents: ghaSalaryHist.qualified_agents,
+        recruit_bonus: ghaSalaryHist.recruit_bonus,
       },
+      salary: ghaSalaryHist,
       paid_commission: ghaPaid,
       pending_commission: ghaUnpaid,
       total_commission: ghaPaid + ghaUnpaid,
