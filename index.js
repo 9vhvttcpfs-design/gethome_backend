@@ -374,11 +374,32 @@ async function getGhaSalaryDue(ghaId, month, settings) {
   };
 }
 
+// Service Agents are on a fixed monthly salary (admin-adjustable), paid on the 28th. They earn no commission
+// on GHA recruitment or on GHA subscriptions. A deactivated or closed SA earns nothing.
+async function getSaSalarySettings() {
+  const [salary, ghaTarget] = await Promise.all([
+    getNumericSetting('sa_salary', 60000),
+    getNumericSetting('sa_gha_recruit_target', 5),
+  ]);
+  return { salary: salary, gha_target: ghaTarget };
+}
+
+async function getSaSalaryDue(saId, month, settings) {
+  var s = settings || await getSaSalarySettings();
+  const { data: sa } = await adminClient.from('service_agents').select('status').eq('id', saId).maybeSingle();
+  const { data: rec } = await adminClient.from('staff_payments').select('salary_amount')
+    .eq('staff_id', saId).eq('staff_type', 'SA').eq('month_year', month).maybeSingle();
+  var earned = sa && sa.status === 'inactive' ? 0 : s.salary;
+  var paid = parseFloat(rec?.salary_amount || 0);
+  return { salary: s.salary, salary_earned: earned, salary_paid: paid, salary_due: Math.max(0, earned - paid), gha_recruit_target: s.gha_target };
+}
+
 // Gets the current commission rate for a staff member: checks their individual
 // override first - commission_rate_override if explicitly set, else the plain
 // commission_rate column (gha_agents/service_agents) - then falls back to the
 // global rate in app_settings, then to a safe 5% default.
 async function getStaffCommissionRate(staffId, staffType) {
+  if (staffType === 'SA') return 0; // SAs are salaried: no commission on GHA subscriptions
   console.log('getStaffCommissionRate called - staffId:', staffId, '| staffType:', staffType);
   try {
     var table = staffType === 'GHA' ? 'gha_agents' : 'service_agents';
@@ -10865,7 +10886,7 @@ async function createStaffEarnings(agentId, paymentAmount, paymentReference, pla
         console.error('createStaffEarnings: SA upsert failed:', saErr.message, '| code:', saErr.code);
       } else {
         console.log('createStaffEarnings: SA earnings saved - sa_id:', agent.sa_id, '| rate:', saRate + '%', '| commission: NGN ' + saComm);
-        const { error: saNotifErr } = await adminClient.from('notifications').insert([{
+        const { error: saNotifErr } = saComm <= 0 ? { error: null } : await adminClient.from('notifications').insert([{
           recipient_type: 'SA',
           recipient_id: agent.sa_id,
           type: 'subscription_payment',
@@ -13247,8 +13268,12 @@ app.get('/api/admin/staff-payments', async (req, res) => {
         .eq('is_paid', false);
 
       var totalCommission = (unpaidComm || []).reduce(function(sum, e) { return sum + parseFloat(e.commission_amount || 0); }, 0);
+      var saSalary = await getSaSalaryDue(sa.id, month);
 
       return {
+        salary_earned: saSalary.salary_earned,
+        salary_paid: saSalary.salary_paid,
+        salary_due: saSalary.salary_due,
         sa_id: sa.id,
         sa_code: sa.sa_code,
         full_name: sa.full_name,
@@ -13260,7 +13285,7 @@ app.get('/api/admin/staff-payments', async (req, res) => {
         has_bank_details: !!(sa.bank_name && sa.account_number && sa.account_name),
         unpaid_commission: totalCommission,
         commission_rows: unpaidComm || [],
-        total_due: totalCommission,
+        total_due: totalCommission + saSalary.salary_due,
       };
     }));
 
@@ -13477,8 +13502,8 @@ app.post('/api/admin/mark-staff-paid', async (req, res) => {
     const { staff_id, staff_type, payment_notes } = req.body;
     // GHA salary is paid explicitly: pay_salary adds it to this payment,
     // salary_only pays just the salary and leaves commission untouched.
-    const salaryOnly = staff_type === 'GHA' && (req.body.salary_only === true || req.body.salary_only === 'true');
-    const paySalary = salaryOnly || (staff_type === 'GHA' && (req.body.pay_salary === true || req.body.pay_salary === 'true'));
+    const salaryOnly = (staff_type === 'GHA' || staff_type === 'SA') && (req.body.salary_only === true || req.body.salary_only === 'true');
+    const paySalary = salaryOnly || ((staff_type === 'GHA' || staff_type === 'SA') && (req.body.pay_salary === true || req.body.pay_salary === 'true'));
     const month_year = req.body.month_year || req.body.month;
     if (!staff_id || !staff_type || !month_year) {
       return res.status(400).json({ error: 'staff_id, staff_type and month_year are required' });
@@ -13491,7 +13516,7 @@ app.post('/api/admin/mark-staff-paid', async (req, res) => {
 
     // For SA: bail before touching any record if there is no unpaid commission
     // for this specific SA in this month.
-    if (staff_type === 'SA') {
+    if (staff_type === 'SA' && !paySalary) {
       const { data: saUnpaidRows } = await adminClient
         .from('sa_earnings')
         .select('id')
@@ -13530,7 +13555,7 @@ app.post('/api/admin/mark-staff-paid', async (req, res) => {
       }, 0);
 
       console.log('GHA marked paid:', staff_id, '| month:', month_year, '| rows:', (markedRows || []).length, '| total:', totalPaid);
-    } else if (staff_type === 'SA') {
+    } else if (staff_type === 'SA' && !salaryOnly) {
       // Mark ALL unpaid rows for this SA this month as paid
       const { data: markedRows, error: saPayErr } = await adminClient
         .from('sa_earnings')
@@ -13559,7 +13584,7 @@ app.post('/api/admin/mark-staff-paid', async (req, res) => {
     var salaryFields = {};
     var salaryPaidNow = 0;
     if (paySalary) {
-      var salaryInfo = await getGhaSalaryDue(staff_id, month_year);
+      var salaryInfo = staff_type === 'SA' ? await getSaSalaryDue(staff_id, month_year) : await getGhaSalaryDue(staff_id, month_year);
       salaryPaidNow = salaryInfo.salary_due;
       if (salaryPaidNow > 0) {
         salaryFields = {
@@ -13613,6 +13638,78 @@ app.post('/api/admin/mark-staff-paid', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// GET /api/sa/salary-progress - the SA's fixed salary, what is paid/due, and recruitment progress
+app.get('/api/sa/salary-progress', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'SA') return res.status(403).json({ error: 'SA access only' });
+    var month = req.query.month || getBillingMonth();
+    var saId = req.staffSession.staff_id;
+    var info = await getSaSalaryDue(saId, month);
+    const { data: ghas } = await adminClient.from('gha_agents').select('id, status, created_at').eq('sa_id', saId);
+    var r = monthRange(month);
+    var active = (ghas || []).filter(function(g) { return g.status !== 'inactive'; });
+    info.active_ghas = active.length;
+    info.ghas_recruited_this_month = (ghas || []).filter(function(g) { return g.created_at && g.created_at >= r.start && g.created_at < r.end; }).length;
+    const { data: rep } = await adminClient.from('sa_weekly_reports').select('week_start').eq('sa_id', saId)
+      .gte('week_start', r.start).lt('week_start', r.end);
+    info.reports_this_month = (rep || []).length;
+    res.json(Object.assign({ month: month, pay_day: 28 }, info));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+function mondayOf(d) {
+  var x = new Date(d || Date.now()); x.setUTCHours(0, 0, 0, 0);
+  var day = x.getUTCDay() || 7; x.setUTCDate(x.getUTCDate() - day + 1);
+  return x.toISOString().slice(0, 10);
+}
+
+// POST /api/sa/weekly-report - submit (or update) this week's activity report
+app.post('/api/sa/weekly-report', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'SA') return res.status(403).json({ error: 'SA access only' });
+    var b = req.body || {};
+    var n = function(v) { var x = parseInt(v); return isFinite(x) && x >= 0 ? Math.min(x, 100000) : 0; };
+    var t = function(v) { return v ? String(v).slice(0, 3000) : null; };
+    var row = {
+      sa_id: req.staffSession.staff_id, week_start: mondayOf(b.week_start),
+      customers_found: n(b.customers_found), properties_found: n(b.properties_found),
+      providers_onboarded: n(b.providers_onboarded), ghas_recruited: n(b.ghas_recruited),
+      gha_issues: t(b.gha_issues), market_research: t(b.market_research),
+      customer_feedback: t(b.customer_feedback), summary: t(b.summary),
+    };
+    if (!row.summary) return res.status(400).json({ error: 'Please add a short summary of the week.' });
+    const { error } = await adminClient.from('sa_weekly_reports').upsert([row], { onConflict: 'sa_id,week_start' });
+    if (error) return res.status(500).json({ error: error.message });
+    res.json({ success: true, week_start: row.week_start });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /api/sa/weekly-reports - the SA's own recent reports
+app.get('/api/sa/weekly-reports', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'SA') return res.status(403).json({ error: 'SA access only' });
+    const { data, error } = await adminClient.from('sa_weekly_reports').select('*')
+      .eq('sa_id', req.staffSession.staff_id).order('week_start', { ascending: false }).limit(26);
+    if (error) return res.status(500).json({ error: error.message });
+    res.json({ reports: data || [], current_week: mondayOf() });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /api/admin/sa-weekly-reports - every SA's reports, newest first
+app.get('/api/admin/sa-weekly-reports', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const [{ data: reports, error }, { data: sas }] = await Promise.all([
+      adminClient.from('sa_weekly_reports').select('*').order('week_start', { ascending: false }).limit(300),
+      adminClient.from('service_agents').select('id, sa_code, full_name'),
+    ]);
+    if (error) return res.status(500).json({ error: error.message });
+    var by = {}; (sas || []).forEach(function(x) { by[x.id] = x; });
+    res.json({ reports: (reports || []).map(function(rp) { return Object.assign({}, rp, { sa_code: by[rp.sa_id]?.sa_code, sa_name: by[rp.sa_id]?.full_name }); }) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 // POST /api/sa/update-bank-details - SA updates their bank account
@@ -14985,7 +15082,7 @@ app.get('/api/settings', async (req, res) => {
 
     var result = {};
     // Salary/PPA/targets are internal staff-pay settings: only admins get them.
-    var privateKeys = ['gha_salary', 'gha_ppa', 'gha_monthly_target', 'gha_first_month_target', 'gha_recruit_bonus', 'sa_monthly_target'];
+    var privateKeys = ['gha_salary', 'gha_ppa', 'gha_monthly_target', 'gha_first_month_target', 'gha_recruit_bonus', 'sa_monthly_target', 'sa_salary', 'sa_gha_recruit_target'];
     var callerIsAdmin = false;
     try { callerIsAdmin = !!(await verifyAdminToken(req)); } catch (e) { callerIsAdmin = false; }
     (settings || []).forEach(function(s) {
