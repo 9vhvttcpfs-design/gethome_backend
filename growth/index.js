@@ -72,6 +72,16 @@ module.exports = function mountGrowth(app, db, hooks) {
     return crm.type === 'ADMIN' || (lead.owner_type === crm.type && String(lead.owner_id) === String(crm.id));
   }
 
+  // A customer who arrived through a Service Agent's referral link (?ref=SA_CODE) is that SA's lead.
+  async function saOwnerForRef(code) {
+    try {
+      const c = String(code || '').trim().toUpperCase();
+      if (!c) return null;
+      const { data } = await db.from('service_agents').select('id, status').eq('sa_code', c).maybeSingle();
+      return data && data.status !== 'inactive' ? data.id : null;
+    } catch (e) { return null; }
+  }
+
   // ---- Public: first-touch attribution (frontend calls this once on first page load) ----
   app.post('/api/growth/attribution', limiter(60 * 1000, 30), async (req, res) => {
     try {
@@ -155,6 +165,8 @@ module.exports = function mountGrowth(app, db, hooks) {
         landing_page: attr ? attr.landing_page : null, referral_code: attr ? attr.referral_code : null,
       };
       UTM_KEYS.forEach(k => { lead[k] = attr ? attr[k] : null; });
+      const refSa = await saOwnerForRef(lead.referral_code);
+      if (refSa) { lead.owner_type = 'SA'; lead.owner_id = refSa; }
       const { data, error } = await db.from('gx_leads').insert([lead]).select('id').single();
       if (error) { console.error('gx lead insert error:', error.message); return res.status(500).json({ error: 'Could not save your request. Please try again.' }); }
       await event(data.id, 'created', 'system', { source });
@@ -334,6 +346,7 @@ module.exports = function mountGrowth(app, db, hooks) {
         source_detail: { ai_lead_id: a.id, conversation_id: conversationId, property_id: a.property_id || null, agent_id: a.agent_id || null },
       }, contact);
       UTM_KEYS.forEach(k => { row[k] = attr ? attr[k] : null; });
+      if (!row.owner_id) { const refSa = await saOwnerForRef(row.referral_code); if (refSa) { row.owner_type = 'SA'; row.owner_id = refSa; } }
       const { data: created, error } = await db.from('gx_leads').insert([row]).select('id').single();
       if (error) { console.error('gx syncAiLead insert error:', error.message); return; }
       await event(created.id, 'created', 'ai_assistant', { conversation_id: conversationId });
