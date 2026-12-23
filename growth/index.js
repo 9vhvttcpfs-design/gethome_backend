@@ -78,7 +78,7 @@ module.exports = function mountGrowth(app, db, hooks) {
       const c = String(code || '').trim().toUpperCase();
       if (!c) return null;
       const { data } = await db.from('service_agents').select('id, status').eq('sa_code', c).maybeSingle();
-      return data && data.status !== 'inactive' ? data.id : null;
+      return data && data.status !== 'inactive' && data.status !== 'closed' ? data.id : null;
     } catch (e) { return null; }
   }
 

@@ -346,7 +346,7 @@ async function getGhaSalaryDue(ghaId, month, settings) {
   var first = isGhaFirstMonth(g && g.created_at, month);
   var calc = calcGhaSalary(qualified, s, first);
   // A deactivated or closed GHA earns no salary or bonus.
-  if (g && g.status === 'inactive') calc = { earned: 0, basic: 0, bonus: 0, target: calc.target, target_met: false };
+  if (g && (g.status === 'inactive' || g.status === 'closed')) calc = { earned: 0, basic: 0, bonus: 0, target: calc.target, target_met: false };
   const { data: rec } = await adminClient
     .from('staff_payments')
     .select('salary_amount')
@@ -389,7 +389,7 @@ async function getSaSalaryDue(saId, month, settings) {
   const { data: sa } = await adminClient.from('service_agents').select('status').eq('id', saId).maybeSingle();
   const { data: rec } = await adminClient.from('staff_payments').select('salary_amount')
     .eq('staff_id', saId).eq('staff_type', 'SA').eq('month_year', month).maybeSingle();
-  var earned = sa && sa.status === 'inactive' ? 0 : s.salary;
+  var earned = sa && (sa.status === 'inactive' || sa.status === 'closed') ? 0 : s.salary;
   var paid = parseFloat(rec?.salary_amount || 0);
   return { salary: s.salary, salary_earned: earned, salary_paid: paid, salary_due: Math.max(0, earned - paid), gha_recruit_target: s.gha_target };
 }
@@ -1881,6 +1881,17 @@ async function verifyStaffToken(req, res, next) {
     .limit(1)
     .maybeSingle();
   if (!session) return res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });
+  // A closed account can never use an old token
+  try {
+    const tbl = session.staff_role === 'SA' ? 'service_agents' : session.staff_role === 'GHA' ? 'gha_agents' : null;
+    if (tbl) {
+      const { data: st } = await serviceClient.from(tbl).select('status').eq('id', session.staff_id).maybeSingle();
+      if (st && st.status === 'closed') {
+        await serviceClient.from('staff_sessions').delete().eq('staff_id', session.staff_id);
+        return res.status(401).json({ error: 'This account has been closed.' });
+      }
+    }
+  } catch (e) { /* fall through to normal handling */ }
   req.staffSession = session;
   next();
 }
@@ -1934,6 +1945,9 @@ app.post('/api/staff/login', async (req, res) => {
 
     if (!staff) return res.status(401).json({ error: 'Invalid staff ID or password' });
 
+    if (staff.status === 'closed') {
+      return res.status(403).json({ error: 'This account has been closed. Contact admin.' });
+    }
     if (staff.status === 'inactive') {
       return res.status(403).json({ error: 'Your account has been deactivated. Contact admin.' });
     }
@@ -2160,7 +2174,7 @@ app.get('/api/sa/my-ghas', async (req, res) => {
       return res.json([]);
     }
 
-    const safeGhas = ghas || [];
+    const safeGhas = (ghas || []).filter(function(g) { return g.status !== 'closed'; });
     console.log('Found', safeGhas.length, 'GHAs for SA', saId);
 
     res.json(safeGhas);
@@ -4457,6 +4471,7 @@ app.get('/api/admin/all-sas', async (req, res) => {
     const { data: sas, error } = await serviceClient
       .from('service_agents')
       .select('*')
+      .or('status.is.null,status.neq.closed')
       .order('created_at', { ascending: false });
     if (error) throw error;
 
@@ -4545,6 +4560,7 @@ app.get('/api/admin/all-ghas', async (req, res) => {
     const { data: ghas, error } = await serviceClient
       .from('gha_agents')
       .select('*')
+      .or('status.is.null,status.neq.closed')
       .order('created_at', { ascending: false });
     if (error) throw error;
 
@@ -4633,6 +4649,7 @@ app.get('/api/admin/search-sa', async (req, res) => {
     const { data: sas, error } = await serviceClient
       .from('service_agents')
       .select('*')
+      .or('status.is.null,status.neq.closed')
       .ilike('sa_code', `%${q}%`)
       .order('created_at', { ascending: false });
     if (error) throw error;
@@ -4681,6 +4698,7 @@ app.get('/api/admin/search-gha', async (req, res) => {
     const { data: ghas, error } = await serviceClient
       .from('gha_agents')
       .select('*')
+      .or('status.is.null,status.neq.closed')
       .ilike('gha_code', `%${q}%`)
       .order('created_at', { ascending: false });
     if (error) throw error;
@@ -4931,7 +4949,7 @@ app.post('/api/admin/close-sa', async (req, res) => {
 
     // Close the SA
     const { error: saCloseErr } = await serviceClient
-      .from('service_agents').update({ status: 'inactive' }).eq('id', sa_id);
+      .from('service_agents').update({ status: 'closed' }).eq('id', sa_id);
     if (saCloseErr) throw saCloseErr;
     await expireStaffSessions(sa_id, 'SA');
 
@@ -4998,7 +5016,7 @@ app.post('/api/admin/close-gha', async (req, res) => {
 
     // Close the GHA
     const { error: ghaCloseErr } = await serviceClient
-      .from('gha_agents').update({ status: 'inactive' }).eq('id', gha_id);
+      .from('gha_agents').update({ status: 'closed' }).eq('id', gha_id);
     if (ghaCloseErr) throw ghaCloseErr;
     await expireStaffSessions(gha_id, 'GHA');
 
@@ -10754,13 +10772,13 @@ app.post('/api/properties/:id/feature-payment', async (req, res) => {
 async function isGhaEarning(ghaId) {
   if (!ghaId) return false;
   const { data } = await adminClient.from('gha_agents').select('status').eq('id', ghaId).maybeSingle();
-  return !data || data.status !== 'inactive';
+  return !data || (data.status !== 'inactive' && data.status !== 'closed');
 }
 
 async function isSaEarning(saId) {
   if (!saId) return false;
   const { data } = await adminClient.from('service_agents').select('status').eq('id', saId).maybeSingle();
-  return !data || data.status !== 'inactive';
+  return !data || (data.status !== 'inactive' && data.status !== 'closed');
 }
 
 // An inspection confirmed while its GHA is deactivated/closed pays the GHA no inspection fee.
@@ -11795,7 +11813,7 @@ app.get('/api/gha-inspection-stats', async (req, res) => {
     nextMonth.setMonth(nextMonth.getMonth() + 1);
     const monthEnd = nextMonth.toISOString().slice(0, 10);
 
-    let ghaQuery = adminClient.from('gha_agents').select('id, gha_code, full_name, sa_id');
+    let ghaQuery = adminClient.from('gha_agents').select('id, gha_code, full_name, sa_id').or('status.is.null,status.neq.closed');
     if (saId) ghaQuery = ghaQuery.eq('sa_id', saId);
     const { data: ghas } = await ghaQuery;
 
@@ -11884,7 +11902,8 @@ app.get('/api/admin/monthly-history', async (req, res) => {
     // Build gha_summaries — one row per GHA with their agents' activity
     const { data: ghas } = await adminClient
       .from('gha_agents')
-      .select('id, gha_code, full_name, sa_id');
+      .select('id, gha_code, full_name, sa_id')
+      .or('status.is.null,status.neq.closed');
 
     var histSalarySettings = await getGhaSalarySettings();
     var histQualifiedMap = await ghaQualifiedByMonth(month);
@@ -12501,12 +12520,14 @@ app.get('/api/admin/staff-kpis', async (req, res) => {
     // Fetch all SAs
     const { data: sas } = await adminClient
       .from('service_agents')
-      .select('id, sa_code, full_name, status');
+      .select('id, sa_code, full_name, status')
+      .or('status.is.null,status.neq.closed');
 
     // Fetch all GHAs
     const { data: ghas } = await adminClient
       .from('gha_agents')
-      .select('id, gha_code, full_name, status');
+      .select('id, gha_code, full_name, status')
+      .or('status.is.null,status.neq.closed');
 
     // Subscribing agents this month (distinct agents with an earnings row) per staff member
     const [ghaSubRows, saSubRows, ghaTargetVal, saTargetVal] = await Promise.all([
@@ -12934,6 +12955,7 @@ app.get('/api/admin/sa-locations', async (req, res) => {
     const { data: sas } = await adminClient
       .from('service_agents')
       .select('id, sa_code, full_name, status')
+      .or('status.is.null,status.neq.closed')
       .order('sa_code');
 
     const { data: locations } = await adminClient
@@ -13049,7 +13071,8 @@ app.get('/api/admin/gha-inspection-payments', async (req, res) => {
     const monthEnd = new Date(new Date(monthStart).setMonth(new Date(monthStart).getMonth() + 1)).toISOString().slice(0, 10);
 
     const { data: ghas } = await adminClient.from('gha_agents')
-      .select('id, gha_code, full_name, sa_id, service_agents(sa_code, full_name)');
+      .select('id, gha_code, full_name, sa_id, service_agents(sa_code, full_name)')
+      .or('status.is.null,status.neq.closed');
 
     const results = await Promise.all((ghas || []).map(async function(gha) {
       // Only count confirmed inspections - GHA payment is earned when SA confirms,
@@ -13164,7 +13187,8 @@ app.get('/api/admin/staff-payments', async (req, res) => {
     // GHA payments
     const { data: ghas } = await adminClient
       .from('gha_agents')
-      .select('id, gha_code, full_name, location, bank_name, account_number, account_name, bank_code, commission_rate, commission_rate_override, sa_id');
+      .select('id, gha_code, full_name, location, bank_name, account_number, account_name, bank_code, commission_rate, commission_rate_override, sa_id')
+      .or('status.is.null,status.neq.closed');
 
     var ghaSalarySettings = await getGhaSalarySettings();
     var ghaPayments = await Promise.all((ghas || []).map(async function(gha) {
@@ -13257,7 +13281,8 @@ app.get('/api/admin/staff-payments', async (req, res) => {
     // SA payments
     const { data: sas } = await adminClient
       .from('service_agents')
-      .select('id, sa_code, full_name, location, bank_name, account_number, account_name, bank_code, commission_rate, commission_rate_override, whatsapp');
+      .select('id, sa_code, full_name, location, bank_name, account_number, account_name, bank_code, commission_rate, commission_rate_override, whatsapp')
+      .or('status.is.null,status.neq.closed');
 
     var saPayments = await Promise.all((sas || []).map(async function(sa) {
       const { data: unpaidComm } = await adminClient
@@ -13335,7 +13360,8 @@ app.get('/api/admin/inspection-payments', async (req, res) => {
 
     const { data: ghas } = await adminClient
       .from('gha_agents')
-      .select('id, gha_code, full_name, location, bank_name, account_number, account_name, bank_code, sa_id');
+      .select('id, gha_code, full_name, location, bank_name, account_number, account_name, bank_code, sa_id')
+      .or('status.is.null,status.neq.closed');
 
     if (!ghas || ghas.length === 0) {
       console.log('No GHAs found');
@@ -13649,7 +13675,7 @@ app.get('/api/sa/salary-progress', verifyStaffToken, async (req, res) => {
     var info = await getSaSalaryDue(saId, month);
     const { data: ghas } = await adminClient.from('gha_agents').select('id, status, created_at').eq('sa_id', saId);
     var r = monthRange(month);
-    var active = (ghas || []).filter(function(g) { return g.status !== 'inactive'; });
+    var active = (ghas || []).filter(function(g) { return g.status !== 'inactive' && g.status !== 'closed'; });
     info.active_ghas = active.length;
     info.ghas_recruited_this_month = (ghas || []).filter(function(g) { return g.created_at && g.created_at >= r.start && g.created_at < r.end; }).length;
     const { data: rep } = await adminClient.from('sa_weekly_reports').select('week_start').eq('sa_id', saId)
