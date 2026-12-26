@@ -9720,7 +9720,160 @@ app.get('/api/auth/me', async (req, res) => {
 // ──────────────────────────────────────────────────────────
 // Columns that identify a depositing customer or a payment and must never appear in public responses.
 // Admin/SA deposit screens read them from their own authenticated endpoints (/api/admin/deposits, /api/sa/deposits).
-const PRIVATE_PROPERTY_FIELDS = ['depositor_name', 'depositor_email', 'depositor_phone', 'deposit_reference'];
+// ──────────────────────────────────────────────────────────
+// CUSTOMARY / COMMUNITY PROPERTIES ("Customary claim")
+// Listed with a clear buyer warning; hidden until an admin or a GHA approves.
+// GetHome never treats a chief's letter as verification of legal title.
+// ──────────────────────────────────────────────────────────
+function isPubliclyListed(p) {
+  return !p || p.ownership_type !== 'customary' || p.customary_status === 'approved';
+}
+function customarySummary(p) {
+  if (!p || p.ownership_type !== 'customary') return null;
+  const d = p.customary_details || {};
+  return {
+    status: p.customary_status || 'pending',
+    community: d.community || null,
+    authority_name: d.authority_name || null,
+    has_allocation_docs: Array.isArray(d.allocation_paths) && d.allocation_paths.length > 0,
+    has_authority_confirmation: !!d.authority_path,
+    has_survey_plan: !!d.survey_path,
+    has_ownership_chain: !!(d.chain_note && String(d.chain_note).trim()),
+    reviewed_by_type: p.customary_reviewed_by_type || null,
+    legal_search_done: p.customary_legal_search_done === true,
+  };
+}
+function cleanCustomaryDetails(raw) {
+  const c = raw && typeof raw === 'object' ? raw : {};
+  const str = function(v, n) { return String(v == null ? '' : v).trim().slice(0, n); };
+  const path = function(v) { return typeof v === 'string' && v.trim() ? v.trim().slice(0, 300) : ''; };
+  const out = {
+    community: str(c.community, 160),
+    authority_name: str(c.authority_name, 160),
+    chain_note: str(c.chain_note, 2000),
+    coordinates: str(c.coordinates, 120),
+    seller_id_path: path(c.seller_id_path),
+    authority_path: path(c.authority_path),
+    survey_path: path(c.survey_path),
+    allocation_paths: (Array.isArray(c.allocation_paths) ? c.allocation_paths : []).map(path).filter(Boolean).slice(0, 8),
+  };
+  const missing = [];
+  if (!out.community) missing.push('the community / area name');
+  if (!out.authority_name) missing.push('the name of the traditional ruler or community authority');
+  if (!out.chain_note) missing.push('how the seller came to own the land (chain of ownership)');
+  if (!out.seller_id_path) missing.push("the seller's identification");
+  if (!out.allocation_paths.length) missing.push('the written allocation or ownership document');
+  if (!out.authority_path) missing.push("the community authority's confirmation");
+  if (!out.survey_path) missing.push('the survey plan');
+  return { details: out, missing };
+}
+async function signedCustomaryDocs(d) {
+  const sign = async function(pth) {
+    if (!pth) return null;
+    const { data } = await adminClient.storage.from(KYC_BUCKET).createSignedUrl(pth, 3600);
+    return data ? data.signedUrl : null;
+  };
+  d = d || {};
+  return {
+    seller_id: await sign(d.seller_id_path),
+    authority: await sign(d.authority_path),
+    survey: await sign(d.survey_path),
+    allocation: (await Promise.all((d.allocation_paths || []).map(sign))).filter(Boolean),
+  };
+}
+async function customaryListingsFor(ghaId, status) {
+  let q = adminClient.from('properties')
+    .select('id, title, location, price, rent, purpose, created_by, created_at, image_url, image_urls, ownership_type, customary_status, customary_details, customary_review_note, customary_reviewed_by_type, customary_reviewed_at, customary_legal_search_done')
+    .eq('ownership_type', 'customary').order('created_at', { ascending: false }).limit(200);
+  if (status && status !== 'all') q = q.eq('customary_status', status);
+  if (ghaId) {
+    const { data: ags } = await adminClient.from('profiles').select('id').eq('gha_id', ghaId);
+    const ids = (ags || []).map(function(a) { return a.id; });
+    if (!ids.length) return [];
+    q = q.in('created_by', ids);
+  }
+  const { data: rows } = await q;
+  const list = rows || [];
+  const aids = [...new Set(list.map(function(r) { return r.created_by; }).filter(Boolean))];
+  const { data: profs } = aids.length ? await adminClient.from('profiles').select('id, full_name, email, phone, agency_name').in('id', aids) : { data: [] };
+  const pm = {}; (profs || []).forEach(function(x) { pm[x.id] = x; });
+  return Promise.all(list.map(async function(r) {
+    const docs = await signedCustomaryDocs(r.customary_details);
+    const d = r.customary_details || {};
+    const ag = pm[r.created_by] || {};
+    return Object.assign({}, r, { customary_details: { community: d.community, authority_name: d.authority_name, chain_note: d.chain_note, coordinates: d.coordinates }, docs, agent_name: ag.agency_name || ag.full_name || null, agent_email: ag.email || null, agent_phone: ag.phone || null });
+  }));
+}
+async function reviewCustomaryListing(propertyId, decision, note, legalSearchDone, reviewer) {
+  if (decision !== 'approve' && decision !== 'reject') return { code: 400, error: 'decision must be approve or reject' };
+  const { data: prop } = await adminClient.from('properties').select('id, title, created_by, ownership_type, customary_status').eq('id', propertyId).maybeSingle();
+  if (!prop || prop.ownership_type !== 'customary') return { code: 404, error: 'Customary listing not found' };
+  const { data: agent } = await adminClient.from('profiles').select('id, full_name, email, gha_id').eq('id', prop.created_by).maybeSingle();
+  if (reviewer.type === 'GHA' && (!agent || agent.gha_id !== reviewer.id)) return { code: 403, error: 'This listing is not from one of your agents' };
+  if (prop.customary_status !== 'pending') return { code: 400, error: 'This listing has already been ' + prop.customary_status };
+  const cleanNote = String(note || '').trim().slice(0, 2000);
+  if (decision === 'approve' && legalSearchDone !== true) return { code: 400, error: 'Confirm that an independent legal search was done before approving' };
+  if (decision === 'reject' && !cleanNote) return { code: 400, error: 'Please give the reason for rejecting' };
+  const { error } = await adminClient.from('properties').update({
+    customary_status: decision === 'approve' ? 'approved' : 'rejected',
+    customary_reviewed_by: reviewer.id, customary_reviewed_by_type: reviewer.type,
+    customary_reviewed_at: new Date().toISOString(), customary_review_note: cleanNote || null,
+    customary_legal_search_done: decision === 'approve',
+  }).eq('id', prop.id);
+  if (error) return { code: 500, error: error.message };
+  if (agent && agent.email) {
+    setImmediate(async function() {
+      try {
+        await sendCustomerEmail(agent.email, decision === 'approve' ? 'Your customary listing is live on GetHome' : 'Your customary listing was not approved',
+          'Hello ' + (agent.full_name || 'Agent') + ',\n\n' +
+          (decision === 'approve'
+            ? 'Your listing "' + prop.title + '" has been approved and is now visible to buyers as a Customary claim. GetHome has not certified legal ownership, and buyers are told to run their own legal and land registry checks.'
+            : 'Your listing "' + prop.title + '" was not approved.\nReason: ' + cleanNote + '\n\nYou can correct the documents and submit it again.') +
+          '\n\nThe GetHome Team\nhttps://trygethome.online');
+      } catch (e) { console.error('customary review email failed:', e.message); }
+    });
+  }
+  if (reviewer.type === 'GHA') {
+    await notifyStaff('ADMIN', '00000000-0000-0000-0000-000000000000', 'customary_reviewed', 'Customary listing ' + (decision === 'approve' ? 'approved' : 'rejected') + ' by ' + (reviewer.label || 'GHA'), prop.title + (cleanNote ? ' - ' + cleanNote : ''));
+  }
+  return { ok: true };
+}
+// Admin: list / review
+app.get('/api/admin/customary-listings', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    res.json({ listings: await customaryListingsFor(null, String(req.query.status || 'pending')) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.post('/api/admin/customary-listings/:id/review', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const r = await reviewCustomaryListing(parseInt(req.params.id), req.body.decision, req.body.note, req.body.legal_search_done === true, { type: 'ADMIN', id: admin.id, label: 'Admin' });
+    if (r.error) return res.status(r.code).json({ error: r.error });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// GHA: list / review (only their own agents' listings)
+app.get('/api/gha/customary-listings', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'GHA') return res.status(403).json({ error: 'GHA access only' });
+    res.json({ listings: await customaryListingsFor(req.staffSession.staff_id, String(req.query.status || 'pending')) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.post('/api/gha/customary-listings/:id/review', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'GHA') return res.status(403).json({ error: 'GHA access only' });
+    const { data: g } = await adminClient.from('gha_agents').select('gha_code, status').eq('id', req.staffSession.staff_id).maybeSingle();
+    if (!g || g.status === 'inactive' || g.status === 'closed') return res.status(403).json({ error: 'Your account is not active' });
+    const r = await reviewCustomaryListing(parseInt(req.params.id), req.body.decision, req.body.note, req.body.legal_search_done === true, { type: 'GHA', id: req.staffSession.staff_id, label: g.gha_code });
+    if (r.error) return res.status(r.code).json({ error: r.error });
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+const PRIVATE_PROPERTY_FIELDS = ['depositor_name', 'depositor_email', 'depositor_phone', 'deposit_reference', 'customary_details'];
 function stripPrivateProperty(p) {
   if (!p) return p;
   const o = Object.assign({}, p);
@@ -9733,13 +9886,24 @@ app.get('/api/properties', async (req, res) => {
       console.error('Properties fetch: Supabase env vars missing');
       return res.status(500).json({ error: 'Database not configured on server' });
     }
-    const { data, error } = await supabase.from('properties').select('*')
+    const { data: dataAll, error } = await supabase.from('properties').select('*')
       .or('is_deleted.eq.false,is_deleted.is.null')
       .order('id', { ascending: false });
     if (error) {
       console.error('Supabase properties error:', error.message, '| code:', error.code);
       return res.status(500).json({ error: error.message });
     }
+    // Customary listings stay hidden until approved, except to their own agent and to admin
+    var viewerId = null, viewerIsAdmin = false;
+    var viewerTok = (req.headers.authorization || '').replace('Bearer ', '').trim();
+    if (viewerTok && (dataAll || []).some(function(p) { return !isPubliclyListed(p); })) {
+      try {
+        const { data: vu } = await supabase.auth.getUser(viewerTok);
+        viewerId = vu?.user?.id || null;
+        if (viewerId) { const { data: vp } = await adminClient.from('profiles').select('role').eq('id', viewerId).maybeSingle(); viewerIsAdmin = vp?.role === 'admin'; }
+      } catch (e) { /* treated as a public visitor */ }
+    }
+    const data = (dataAll || []).filter(function(p) { return isPubliclyListed(p) || viewerIsAdmin || (viewerId && p.created_by === viewerId); });
 
     // Batch-enrich with the listing agent's profile photo/phone so the
     // customer-facing fee-breakdown card can show who listed the property.
@@ -9828,6 +9992,7 @@ app.get('/api/properties', async (req, res) => {
         agent_photo_url: agentProf?.profile_photo_url || null,
         agent_phone: agentProf?.phone || null,
         sa_whatsapp: ((agentProf && agentProf.gha_id) ? ghaSaContact[agentProf.gha_id] : null) || getHomeWhatsApp,
+        customary_summary: customarySummary(p),
         agent_type: p.agent_type || agentProf?.agent_type || null,
       };
     });
@@ -10026,6 +10191,15 @@ app.post('/api/properties', async (req, res) => {
       }
     }
 
+    // Customary / community property: needs its documents, and waits for review
+    var customaryExtra = {};
+    var isCustomaryListing = String(req.body.ownership_type || '') === 'customary';
+    if (isCustomaryListing) {
+      const cc = cleanCustomaryDetails(req.body.customary);
+      if (cc.missing.length) return res.status(400).json({ error: 'A customary listing needs: ' + cc.missing.join(', ') + '.' });
+      customaryExtra = { ownership_type: 'customary', customary_status: 'pending', customary_details: cc.details };
+    }
+
     const cleanedImageUrls = Array.isArray(image_urls) && image_urls.length > 0
       ? image_urls.filter(function(u) { return u && u.trim(); })
       : (image_url ? [image_url] : []);
@@ -10035,7 +10209,7 @@ app.post('/api/properties', async (req, res) => {
       hasVideo: !!video_url,
       purpose: purpose || 'rent',
     });
-    const { data, error } = await userSupabase.from('properties').insert([{
+    const { data, error } = await userSupabase.from('properties').insert([Object.assign({
       title,
       location,
       description:    description                || null,
@@ -10057,10 +10231,15 @@ app.post('/api/properties', async (req, res) => {
       inspection_fee_set_by: agentInspectionFeeIn > 0 ? agentId : null,
       inspection_fee_set_at: agentInspectionFeeIn > 0 ? new Date().toISOString() : null,
       created_by:     agentId,
-    }]).select();
+    }, customaryExtra)]).select();
     if (error) {
       console.error('uploadProperty insert error:', error.message, error.code, error.details, error.hint);
       throw error;
+    }
+
+    if (isCustomaryListing && data && data[0]) {
+      await notifyStaff('ADMIN', '00000000-0000-0000-0000-000000000000', 'customary_pending', 'Customary listing awaiting review', title + ' (' + location + ')');
+      if (profileData.gha_id) await notifyStaff('GHA', profileData.gha_id, 'customary_pending', 'Customary listing from your agent', title + ' (' + location + ') needs your review or an admin\'s.');
     }
 
     // Set agent_display_name using agency name or agent name
@@ -17143,6 +17322,7 @@ async function aiEnrichProperties(rows) {
       agent_photo_url: (agent && agent.profile_photo_url) || null,
       agent_phone: (agent && agent.phone) || null,
       sa_whatsapp: ((agent && agent.gha_id) ? ghaSaContact[agent.gha_id] : null) || getHomeWhatsApp,
+      customary_summary: customarySummary(p),
       agent_type: p.agent_type || (agent && agent.agent_type) || null,
     });
   });
@@ -17172,7 +17352,7 @@ async function aiSearchProperties(filters) {
 
     const { data: foundRows, error: searchErr } = await query;
     if (searchErr) console.error('AI property search query error:', searchErr.message);
-    const properties = (foundRows || []).filter(function(p) { return !p.is_booked; }); // booked shortlets are not suggested
+    const properties = (foundRows || []).filter(function(p) { return !p.is_booked && isPubliclyListed(p); }); // booked shortlets and unapproved customary listings are not suggested
 
     // If no exact match try relaxed search
     if (!properties || properties.length === 0) {
@@ -17185,7 +17365,7 @@ async function aiSearchProperties(filters) {
       if (filters.location) relaxedQuery = relaxedQuery.ilike('location', '%' + filters.location + '%');
       const { data: relaxed, error: relaxedErr } = await relaxedQuery;
       if (relaxedErr) console.error('AI relaxed property search error:', relaxedErr.message);
-      return { properties: await aiEnrichProperties((relaxed || []).filter(function(p) { return !p.is_booked; })), isAlternative: true };
+      return { properties: await aiEnrichProperties((relaxed || []).filter(function(p) { return !p.is_booked && isPubliclyListed(p); })), isAlternative: true };
     }
 
     return { properties: await aiEnrichProperties(properties), isAlternative: false };

@@ -14,6 +14,7 @@ const C = require('./consent');
 const Mail = require('./email');
 const D = require('./dedupe');
 const { signToken } = require('./optout');
+const { hiddenCustomaryIds, withoutHidden } = require('./customary');
 
 const SITE = 'https://trygethome.online';
 const PROVIDER = 'lifecycle_mail';
@@ -136,8 +137,8 @@ module.exports = function mountLifecycleMail(app, db, deps) {
     return out;
   }
   async function latestListings(count) {
-    const { data } = await db.from('properties').select('title, location, purpose, rent, price, cost_per_night, currency_symbol, image_urls, image_url, created_at')
-      .or('is_deleted.eq.false,is_deleted.is.null').or('is_sold.eq.false,is_sold.is.null').order('created_at', { ascending: false }).limit(40);
+    const { data } = await withoutHidden(db.from('properties').select('title, location, purpose, rent, price, cost_per_night, currency_symbol, image_urls, image_url, created_at')
+      .or('is_deleted.eq.false,is_deleted.is.null').or('is_sold.eq.false,is_sold.is.null').order('created_at', { ascending: false }).limit(40), await hiddenCustomaryIds(db));
     return (data || []).map((p) => {
       const image = [].concat(p.image_urls || [], p.image_url || []).map(Mail.httpsUrl).find(Boolean);
       const n = Number(p.purpose === 'shortlet' ? p.cost_per_night : (p.purpose === 'sale' ? (p.price || p.rent) : (p.rent || p.price)));

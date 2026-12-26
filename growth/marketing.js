@@ -10,6 +10,7 @@ const { matchesCity } = require('./cityAreas');
 const multer = require('multer');
 const crypto = require('crypto');
 const mountSocial = require('./social');
+const { hiddenCustomaryIds, withoutHidden } = require('./customary');
 
 const GOALS = ['customer_acquisition', 'agent_recruitment', 'brand_awareness'];
 const KINDS = ['social_post', 'video_script', 'ad_copy', 'whatsapp_broadcast', 'email', 'seo_blurb'];
@@ -295,6 +296,7 @@ module.exports = function mountMarketing(app, db) {
   async function listingFacts(city, purpose) {
     let q = db.from('properties').select('title, location, purpose, property_type, bedrooms, rent, price, cost_per_night, currency_symbol')
       .or('is_deleted.eq.false,is_deleted.is.null').or('is_sold.eq.false,is_sold.is.null').limit(1000);
+    q = withoutHidden(q, await hiddenCustomaryIds(db));
     if (PURPOSE_TAB[purpose]) q = q.eq('purpose', purpose);
     const { data } = await q;
     let rows = data || [];

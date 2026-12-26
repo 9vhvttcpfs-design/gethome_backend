@@ -11,6 +11,7 @@ const C = require('./consent');
 const Mail = require('./email');
 const D = require('./dedupe');
 const { signToken, readToken } = require('./optout');
+const { hiddenCustomaryIds, withoutHidden } = require('./customary');
 
 const SITE = 'https://trygethome.online';
 const PROVIDER = 'customer_mail';
@@ -105,6 +106,7 @@ module.exports = function mountCustomerMail(app, db, deps) {
     if (!count) return [];
     let q = db.from('properties').select('title, location, purpose, rent, price, cost_per_night, currency_symbol, image_urls, image_url, created_at')
       .or('is_deleted.eq.false,is_deleted.is.null').or('is_sold.eq.false,is_sold.is.null').order('created_at', { ascending: false }).limit(100);
+    q = withoutHidden(q, await hiddenCustomaryIds(db));
     if (purpose) q = q.eq('purpose', purpose);
     const { data, error } = await q;
     if (error) throw error;

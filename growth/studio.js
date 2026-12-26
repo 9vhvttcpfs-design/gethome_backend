@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const createAuth = require('../middleware/auth');
 const { limiter } = require('../middleware/security');
 const social = require('./social');
+const { hiddenCustomaryIds, withoutHidden } = require('./customary');
 
 const BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'property-media';
 const SITE = 'https://trygethome.online';
@@ -61,8 +62,8 @@ module.exports = function mountStudio(app, db, deps) {
 
   router.get('/marketing/studio/listings', async (req, res) => {
     try {
-      const { data, error } = await db.from('properties').select(LISTING_FIELDS)
-        .or('is_deleted.eq.false,is_deleted.is.null').or('is_sold.eq.false,is_sold.is.null').order('created_at', { ascending: false }).limit(300);
+      const { data, error } = await withoutHidden(db.from('properties').select(LISTING_FIELDS)
+        .or('is_deleted.eq.false,is_deleted.is.null').or('is_sold.eq.false,is_sold.is.null').order('created_at', { ascending: false }).limit(300), await hiddenCustomaryIds(db));
       if (error) throw error;
       res.json({ listings: (data || []).map(listingView).filter((l) => l.images.length || l.video), ai_images: !!process.env.OPENAI_API_KEY, ai_videos: !!process.env.GEMINI_API_KEY });
     } catch (e) { console.error('[studio/listings]', e.message); res.status(500).json({ error: 'Could not load the listings' }); }
