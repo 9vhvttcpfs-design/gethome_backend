@@ -13816,8 +13816,10 @@ app.get('/api/sa/weekly-reports', verifyStaffToken, async (req, res) => {
 // SA <-> GHA: activity monitoring and challenges
 // ──────────────────────────────────────────────────────────
 async function notifyStaff(type, id, ntype, title, message) {
-  try { await adminClient.from('notifications').insert([{ recipient_type: type, recipient_id: id, type: ntype, title, message, is_read: false }]); }
-  catch (e) { console.error('notifyStaff failed:', e.message); }
+  try {
+    const { error } = await adminClient.from('notifications').insert([{ recipient_type: type, recipient_id: id, type: ntype, title, message, is_read: false }]);
+    if (error) console.error('notifyStaff insert failed (' + ntype + ' -> ' + type + '):', error.message, error.code);
+  } catch (e) { console.error('notifyStaff failed:', e.message); }
 }
 
 // GET /api/sa/gha-activity - one row per GHA on the SA's team with what they have been doing
@@ -13868,10 +13870,13 @@ app.post('/api/gha/challenges', verifyStaffToken, async (req, res) => {
     if (!title) return res.status(400).json({ error: 'Please say what the challenge is' });
     const { data: gha } = await adminClient.from('gha_agents').select('id, gha_code, full_name, sa_id').eq('id', req.staffSession.staff_id).maybeSingle();
     if (!gha) return res.status(404).json({ error: 'GHA not found' });
+    // A GHA with no SA above them cannot be answered by one, so GetHome admin takes it straight away
+    const noSa = !gha.sa_id;
     const { data, error } = await adminClient.from('staff_challenges')
-      .insert([{ gha_id: gha.id, sa_id: gha.sa_id || null, title, details }]).select().single();
+      .insert([noSa ? { gha_id: gha.id, sa_id: null, title, details, status: 'escalated', escalation_note: 'GHA has no SA', escalated_at: new Date().toISOString() } : { gha_id: gha.id, sa_id: gha.sa_id, title, details }]).select().single();
     if (error) return res.status(500).json({ error: error.message });
     if (gha.sa_id) await notifyStaff('SA', gha.sa_id, 'gha_challenge', 'Challenge from ' + (gha.gha_code || 'GHA'), (gha.full_name || gha.gha_code) + ': ' + title);
+    else await notifyStaff('ADMIN', '00000000-0000-0000-0000-000000000000', 'challenge_escalated', 'Challenge from ' + (gha.gha_code || 'GHA') + ' (no SA)', (gha.full_name || gha.gha_code) + ': ' + title);
     res.json({ success: true, challenge: data });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
