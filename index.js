@@ -1802,6 +1802,33 @@ async function verifyAdminToken(req) {
 
 // GetHome billing cycle: month ends on 28th
 // Payments on/after 28th count toward next month's cycle
+// WHO A CUSTOMER'S WHATSAPP GOES TO: an SA is only in the picture when the listing's agent
+// belongs to a GHA that sits under an active SA. Otherwise the customer reaches GetHome's own
+// WhatsApp, and GetHome finds a way to fulfil the request.
+async function saIdViaGha(ghaId) {
+  if (!ghaId) return null;
+  const { data: g } = await adminClient.from('gha_agents').select('sa_id, status').eq('id', ghaId).maybeSingle();
+  if (!g || !g.sa_id || g.status === 'inactive' || g.status === 'closed') return null;
+  const { data: sa } = await adminClient.from('service_agents').select('status').eq('id', g.sa_id).maybeSingle();
+  if (!sa || sa.status === 'inactive' || sa.status === 'closed') return null;
+  return g.sa_id;
+}
+// { ghaId: SA WhatsApp number } for every GHA that has an active SA above it
+async function ghaSaContactMap(ghaIds) {
+  const ids = [...new Set((ghaIds || []).filter(Boolean))];
+  const out = {};
+  if (!ids.length) return out;
+  const { data: ghas } = await adminClient.from('gha_agents').select('id, sa_id, status').in('id', ids);
+  const live = (ghas || []).filter(function(g) { return g.sa_id && g.status !== 'inactive' && g.status !== 'closed'; });
+  const saIds = [...new Set(live.map(function(g) { return g.sa_id; }))];
+  if (!saIds.length) return out;
+  const { data: sas } = await adminClient.from('service_agents').select('id, status, whatsapp, whatsapp_number, phone').in('id', saIds);
+  const contact = {};
+  (sas || []).forEach(function(x) { if (x.status !== 'inactive' && x.status !== 'closed') contact[x.id] = x.whatsapp_number || x.whatsapp || x.phone || null; });
+  live.forEach(function(g) { if (contact[g.sa_id]) out[g.id] = contact[g.sa_id]; });
+  return out;
+}
+
 // An agent who signs up through an SA's referral link arrives with the SA code in
 // requested_gha_code. Attach them to that SA (so they show in the SA's pending agents).
 async function applySaReferral(userId, code, agentName) {
@@ -2522,7 +2549,13 @@ app.post('/api/sa/reject-agent', async (req, res) => {
     const { agent_id, reason } = req.body;
     if (!agent_id) return res.status(400).json({ error: 'agent_id is required' });
 
-    const { data: agentProf } = await adminClient.from('profiles').select('email, full_name').eq('id', agent_id).single();
+    const { data: agentProf } = await adminClient.from('profiles').select('email, full_name, sa_id, gha_id, status').eq('id', agent_id).single();
+    if (!agentProf) return res.status(404).json({ error: 'Agent not found' });
+    // Same rule as approving: an agent that belongs to a different SA is not yours to reject
+    if (agentProf.sa_id && agentProf.sa_id !== session.staff_id) {
+      return res.status(403).json({ error: 'This agent is assigned to a different SA and cannot be rejected by you.' });
+    }
+    if (agentProf.status === 'approved') return res.status(400).json({ error: 'This agent is already approved. Ask admin to suspend them instead.' });
 
     const { data: saInfo } = await adminClient
       .from('service_agents')
@@ -2543,6 +2576,16 @@ app.post('/api/sa/reject-agent', async (req, res) => {
     await adminClient.from('profiles')
       .update({ status: 'rejected', rejection_reason: reason || null })
       .eq('id', agent_id);
+
+    // Tell the GHA who was checking this agent, so it leaves their list
+    if (agentProf.gha_id) {
+      await adminClient.from('notifications').insert([{
+        recipient_type: 'GHA', recipient_id: agentProf.gha_id, type: 'agent_rejected',
+        title: 'Agent rejected by your SA',
+        message: (agentProf.full_name || agentProf.email || 'An agent') + ' was rejected' + (reason ? ': ' + reason : '.') + ' No further verification is needed.',
+        is_read: false,
+      }]);
+    }
 
     try {
       await sendCustomerEmail(
@@ -3259,6 +3302,10 @@ app.post('/api/gha/verify-agent', async (req, res) => {
       .select('*').eq('id', agent_id).single();
     if (!agent) return res.status(404).json({ error: 'Agent not found' });
     if (agent.gha_id !== session.staff_id) return res.status(403).json({ error: 'This agent is not under your GHA' });
+    // Verification only applies to agents still waiting. An approved or rejected agent must not be pushed back.
+    if (agent.status === 'approved' || agent.status === 'rejected') {
+      return res.status(400).json({ error: 'This agent has already been ' + agent.status + ', so they cannot be verified again.' });
+    }
 
     const { error: updateErr } = await adminClient.from('profiles')
       .update({ gha_verified: true, status: 'pending_sa_review' }).eq('id', agent_id);
@@ -3313,6 +3360,10 @@ app.post('/api/gha/confirm-agent', async (req, res) => {
     const { data: agent } = await adminClient.from('profiles').select('*').eq('id', agent_id).single();
     if (!agent) return res.status(404).json({ error: 'Agent not found' });
     if (agent.gha_id !== session.staff_id) return res.status(403).json({ error: 'This agent is not under your GHA' });
+    // Verification only applies to agents still waiting. An approved or rejected agent must not be pushed back.
+    if (agent.status === 'approved' || agent.status === 'rejected') {
+      return res.status(400).json({ error: 'This agent has already been ' + agent.status + ', so they cannot be verified again.' });
+    }
 
     const { error: updateErr } = await adminClient.from('profiles')
       .update({ gha_verified: true, status: 'pending_sa_review' }).eq('id', agent_id);
@@ -6442,24 +6493,15 @@ app.get('/api/property-sa/:propertyId', async (req, res) => {
     const propertyId = parseInt(req.params.propertyId);
     if (!propertyId) return res.json({});
 
-    const { data: result } = await adminClient.rpc('get_property_sa_whatsapp', {
-      property_id_input: propertyId
-    });
-
-    if (!result || result.length === 0) {
-      console.log('No SA found for property:', propertyId);
-      return res.json({ fallback: true });
-    }
-
-    const sa = result[0];
-    res.json({
-      sa_id: sa.sa_id,
-      sa_name: sa.sa_name,
-      sa_whatsapp: sa.sa_whatsapp,
-      sa_email: sa.sa_email,
-      sa_code: sa.sa_code,
-      matched_city: sa.matched_city,
-    });
+    // Only the SA above the listing agent's GHA; no GHA / no SA means GetHome's own WhatsApp (fallback)
+    const { data: prop } = await adminClient.from('properties').select('created_by').eq('id', propertyId).maybeSingle();
+    const { data: ag } = prop?.created_by ? await adminClient.from('profiles').select('gha_id').eq('id', prop.created_by).maybeSingle() : { data: null };
+    const viaSa = await saIdViaGha(ag?.gha_id);
+    if (!viaSa) return res.json({ fallback: true });
+    const { data: sa } = await adminClient.from('service_agents').select('id, full_name, sa_code, email, whatsapp, whatsapp_number, phone').eq('id', viaSa).maybeSingle();
+    const num = sa && (sa.whatsapp_number || sa.whatsapp || sa.phone);
+    if (!num) return res.json({ fallback: true });
+    res.json({ sa_id: sa.id, sa_name: sa.full_name, sa_whatsapp: num, sa_email: sa.email, sa_code: sa.sa_code });
   } catch (err) {
     console.error('Property SA lookup error:', err.message);
     res.json({ fallback: true });
@@ -9709,7 +9751,7 @@ app.get('/api/properties', async (req, res) => {
     if (agentIds.length > 0) {
       const { data: agentProfiles, error: profErr } = await adminClient
         .from('profiles')
-        .select('id, email, full_name, agency_name, agent_type, profile_photo_url, phone, sa_id, city, office_address')
+        .select('id, email, full_name, agency_name, agent_type, profile_photo_url, phone, sa_id, gha_id, city, office_address')
         .in('id', agentIds);
       if (profErr) {
         console.error('Properties agent enrichment error:', profErr.message);
@@ -9724,7 +9766,9 @@ app.get('/api/properties', async (req, res) => {
     // Agents with no direct sa_id are matched to an SA by location (city or
     // office_address vs service_agents.location) and auto-assigned to it.
     const agentList = Object.values(agentProfilesById);
-    const unassignedAgents = agentList.filter(a => !a.sa_id && (a.city || a.office_address));
+    // Auto-attaching agents to an SA by city is OFF: agents stay unattached until an SA or admin assigns them.
+    const AUTO_ATTACH_AGENTS_TO_SA = false;
+    const unassignedAgents = AUTO_ATTACH_AGENTS_TO_SA ? agentList.filter(a => !a.sa_id && (a.city || a.office_address)) : [];
     const saIds = [...new Set(agentList.map(a => a.sa_id).filter(Boolean))];
     let saContactById = {};
     if (saIds.length > 0 || unassignedAgents.length > 0) {
@@ -9764,6 +9808,7 @@ app.get('/api/properties', async (req, res) => {
     }
     // Use SA WhatsApp for enquiries, fallback to GetHome number
     const getHomeWhatsApp = process.env.GETHOME_WHATSAPP || '2349130649368';
+    const ghaSaContact = await ghaSaContactMap(Object.values(agentProfilesById).map(a => a.gha_id));
 
     const out = data.map(p => {
       const rent    = parseFloat(p.rent)           || 0;
@@ -9782,7 +9827,7 @@ app.get('/api/properties', async (req, res) => {
         agent_display_name: displayName,
         agent_photo_url: agentProf?.profile_photo_url || null,
         agent_phone: agentProf?.phone || null,
-        sa_whatsapp: ((agentProf && agentProf.sa_id) ? saContactById[agentProf.sa_id] : null) || getHomeWhatsApp,
+        sa_whatsapp: ((agentProf && agentProf.gha_id) ? ghaSaContact[agentProf.gha_id] : null) || getHomeWhatsApp,
         agent_type: p.agent_type || agentProf?.agent_type || null,
       };
     });
@@ -11715,6 +11760,15 @@ app.post('/api/flutterwave/webhook', async (req, res) => {
             }
           }
         }
+
+        // WhatsApp goes to the SA only when an SA is really involved (GHA help paid for AND the
+        // listing's agent is under that SA's GHA). Otherwise it opens GetHome's own number.
+        var inspTargetWa = process.env.GETHOME_WHATSAPP || '2349130649368';
+        if (inspSaId) {
+          const { data: inspSaRow } = await adminClient.from('service_agents').select('whatsapp, whatsapp_number, phone').eq('id', inspSaId).maybeSingle();
+          inspTargetWa = (inspSaRow && (inspSaRow.whatsapp_number || inspSaRow.whatsapp || inspSaRow.phone)) || inspTargetWa;
+        }
+        waLink = 'https://wa.me/' + formatWaNumber(inspTargetWa) + '?text=' + waMsg;
 
         // Notify SA with WhatsApp link
         if (inspSaId) {
@@ -13800,7 +13854,7 @@ app.get('/api/sa/gha-activity', verifyStaffToken, async (req, res) => {
       if (i.status === 'done' || i.status === 'confirmed') o.inspections_done++;
     });
     (sess || []).forEach(function(x) { var o = out[x.staff_id]; if (o && !o.last_login) o.last_login = x.created_at; });
-    (chal || []).forEach(function(c) { var o = out[c.gha_id]; if (o && c.status === 'open') o.open_challenges++; });
+    (chal || []).forEach(function(c) { var o = out[c.gha_id]; if (o && c.status !== 'resolved') o.open_challenges++; });
     res.json({ month, activity: out });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -13853,6 +13907,64 @@ app.post('/api/sa/challenges/:id/resolve', verifyStaffToken, async (req, res) =>
       .update({ status: 'resolved', resolution_note: note || null, resolved_at: new Date().toISOString() }).eq('id', ch.id);
     if (error) return res.status(500).json({ error: error.message });
     await notifyStaff('GHA', ch.gha_id, 'challenge_resolved', 'Your challenge was resolved', ch.title + (note ? ' - ' + note : ''));
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/sa/challenges/:id/escalate - the SA cannot handle it, so GetHome admin takes over
+app.post('/api/sa/challenges/:id/escalate', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'SA') return res.status(403).json({ error: 'SA access only' });
+    const note = String(req.body.note || '').trim().slice(0, 2000);
+    const { data: ch } = await adminClient.from('staff_challenges').select('*').eq('id', req.params.id).eq('sa_id', req.staffSession.staff_id).maybeSingle();
+    if (!ch) return res.status(404).json({ error: 'Challenge not found' });
+    if (ch.status === 'resolved') return res.status(400).json({ error: 'This challenge is already resolved' });
+    const { error } = await adminClient.from('staff_challenges')
+      .update({ status: 'escalated', escalation_note: note || null, escalated_at: new Date().toISOString() }).eq('id', ch.id);
+    if (error) return res.status(500).json({ error: error.message });
+    const [{ data: gha }, { data: sa }] = await Promise.all([
+      adminClient.from('gha_agents').select('gha_code, full_name').eq('id', ch.gha_id).maybeSingle(),
+      adminClient.from('service_agents').select('sa_code, full_name').eq('id', ch.sa_id).maybeSingle(),
+    ]);
+    await notifyStaff('ADMIN', '00000000-0000-0000-0000-000000000000', 'challenge_escalated',
+      'Challenge escalated by ' + (sa?.sa_code || 'SA'), (gha?.gha_code || 'GHA') + ': ' + ch.title + (note ? ' - SA note: ' + note : ''));
+    await notifyStaff('GHA', ch.gha_id, 'challenge_escalated', 'Your challenge was sent to GetHome admin', ch.title);
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /api/admin/challenges - escalated (and open) challenges
+app.get('/api/admin/challenges', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const { data } = await adminClient.from('staff_challenges').select('*').in('status', ['escalated', 'open']).order('created_at', { ascending: false }).limit(200);
+    const rows = data || [];
+    const gids = [...new Set(rows.map(function(r) { return r.gha_id; }).filter(Boolean))];
+    const sids = [...new Set(rows.map(function(r) { return r.sa_id; }).filter(Boolean))];
+    const [{ data: ghas }, { data: sas }] = await Promise.all([
+      gids.length ? adminClient.from('gha_agents').select('id, gha_code, full_name').in('id', gids) : Promise.resolve({ data: [] }),
+      sids.length ? adminClient.from('service_agents').select('id, sa_code, full_name').in('id', sids) : Promise.resolve({ data: [] }),
+    ]);
+    const gm = {}; (ghas || []).forEach(function(g) { gm[g.id] = g; });
+    const sm = {}; (sas || []).forEach(function(x) { sm[x.id] = x; });
+    res.json({ challenges: rows.map(function(r) { return Object.assign({}, r, { gha_code: gm[r.gha_id]?.gha_code, gha_name: gm[r.gha_id]?.full_name, sa_code: sm[r.sa_id]?.sa_code, sa_name: sm[r.sa_id]?.full_name }); }) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/admin/challenges/:id/resolve
+app.post('/api/admin/challenges/:id/resolve', async (req, res) => {
+  try {
+    const admin = await verifyAdminToken(req);
+    if (!admin) return res.status(401).json({ error: 'Unauthorized' });
+    const note = String(req.body.note || '').trim().slice(0, 2000);
+    const { data: ch } = await adminClient.from('staff_challenges').select('*').eq('id', req.params.id).maybeSingle();
+    if (!ch) return res.status(404).json({ error: 'Challenge not found' });
+    const { error } = await adminClient.from('staff_challenges')
+      .update({ status: 'resolved', resolution_note: note || null, resolved_at: new Date().toISOString() }).eq('id', ch.id);
+    if (error) return res.status(500).json({ error: error.message });
+    await notifyStaff('GHA', ch.gha_id, 'challenge_resolved', 'Your challenge was resolved by GetHome', ch.title + (note ? ' - ' + note : ''));
+    if (ch.sa_id) await notifyStaff('SA', ch.sa_id, 'challenge_resolved', 'Escalated challenge resolved', ch.title + (note ? ' - ' + note : ''));
     res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -16314,14 +16426,15 @@ app.get('/api/customer/inspections', async (req, res) => {
       if (!saWhatsapp && propertyDetails?.created_by) {
         const { data: agentProf } = await adminClient
           .from('profiles')
-          .select('sa_id')
+          .select('gha_id')
           .eq('id', propertyDetails.created_by)
           .single();
-        if (agentProf?.sa_id) {
+        var inspViaGhaSa = await saIdViaGha(agentProf?.gha_id);
+        if (inspViaGhaSa) {
           const { data: sa } = await adminClient
             .from('service_agents')
             .select('full_name, whatsapp, phone')
-            .eq('id', agentProf.sa_id)
+            .eq('id', inspViaGhaSa)
             .single();
           if (sa) {
             saWhatsapp = sa.whatsapp || sa.phone;
@@ -16493,11 +16606,7 @@ app.get('/api/properties/:id/fee-breakdown', async (req, res) => {
         .eq('id', property.created_by)
         .maybeSingle();
 
-      var feeSaId = agentProf?.sa_id || null;
-      if (!feeSaId && agentProf?.gha_id) {
-        const { data: feeGha } = await adminClient.from('gha_agents').select('sa_id').eq('id', agentProf.gha_id).maybeSingle();
-        feeSaId = feeGha?.sa_id || null;
-      }
+      var feeSaId = await saIdViaGha(agentProf?.gha_id);
       if (feeSaId) {
         const { data: saData } = await adminClient
           .from('service_agents')
@@ -16995,7 +17104,7 @@ async function aiEnrichProperties(rows) {
   if (agentIds.length > 0) {
     const { data: agents, error: agentErr } = await adminClient
       .from('profiles')
-      .select('id, full_name, agency_name, agent_type, profile_photo_url, phone, sa_id')
+      .select('id, full_name, agency_name, agent_type, profile_photo_url, phone, sa_id, gha_id')
       .in('id', agentIds);
     if (agentErr) console.error('AI property agent enrichment error:', agentErr.message);
     agentsById = Object.fromEntries((agents || []).map(function(a) { return [a.id, a]; }));
@@ -17011,6 +17120,7 @@ async function aiEnrichProperties(rows) {
     }
   }
   var getHomeWhatsApp = process.env.GETHOME_WHATSAPP || '2349130649368';
+  var ghaSaContact = await ghaSaContactMap(Object.values(agentsById).map(function(a) { return a.gha_id; }));
   return rows.map(function(p) {
     var rent    = parseFloat(p.rent)           || 0;
     var agency  = parseFloat(p.agency_fee)     || 0;
@@ -17027,7 +17137,7 @@ async function aiEnrichProperties(rows) {
       agent_display_name: displayName,
       agent_photo_url: (agent && agent.profile_photo_url) || null,
       agent_phone: (agent && agent.phone) || null,
-      sa_whatsapp: ((agent && agent.sa_id) ? saContactById[agent.sa_id] : null) || getHomeWhatsApp,
+      sa_whatsapp: ((agent && agent.gha_id) ? ghaSaContact[agent.gha_id] : null) || getHomeWhatsApp,
       agent_type: p.agent_type || (agent && agent.agent_type) || null,
     });
   });
