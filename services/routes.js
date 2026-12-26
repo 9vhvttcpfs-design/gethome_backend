@@ -950,6 +950,17 @@ module.exports = function mountRoutes(app, db, core, extra) {
     const ins = await db.from('svc_providers').insert([Object.assign(f, { user_id: user.id, category_id: category, email: user.email, status: complete ? 'under_review' : 'pending' })]).select().single();
     if (ins.error) { if (ins.error.code === '23505') fail(409, 'You are already registered as a ' + category + ' provider'); console.error('svc provider insert:', ins.error.message); fail(500, 'Could not register'); }
     const pid = ins.data.id;
+    // Referred by a Service Agent's link? Remember who, and tell them. Never blocks registration.
+    try {
+      const refCode = String(req.body.referral_code || '').toUpperCase().trim();
+      if (/^SA/.test(refCode)) {
+        const { data: refSa } = await db.from('service_agents').select('id, status').eq('sa_code', refCode).maybeSingle();
+        if (refSa && refSa.status !== 'inactive' && refSa.status !== 'closed') {
+          await db.from('svc_providers').update({ referred_by_sa: refSa.id }).eq('id', pid);
+          await db.from('notifications').insert([{ recipient_type: 'SA', recipient_id: refSa.id, type: 'provider_referred', title: 'Service provider joined from your link', message: (f.business_name || f.full_name) + ' registered as a ' + category + ' provider through your link.', is_read: false }]);
+        }
+      }
+    } catch (e) { console.error('provider referral failed (non-blocking):', e.message); }
     try {
       await replaceChildren(pid, ch, ['services', 'vehicles', 'areas', 'availability', 'routes']);
       const shots = (Array.isArray(req.body.portfolio) ? req.body.portfolio : []).slice(0, 24).filter(function (x) { return x && typeof x.file_path === 'string'; });

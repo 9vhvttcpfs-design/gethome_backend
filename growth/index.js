@@ -186,6 +186,7 @@ module.exports = function mountGrowth(app, db, hooks) {
       const offset = Math.max(parseInt(req.query.offset) || 0, 0);
       let query = db.from('gx_leads').select('*', { count: 'exact' }).order('created_at', { ascending: false }).range(offset, offset + limit - 1);
       if (req.crm.type !== 'ADMIN') query = query.eq('owner_type', req.crm.type).eq('owner_id', req.crm.id);
+      else if (req.query.owner === 'unassigned') query = query.is('owner_id', null);
       if (STATUSES.includes(status)) query = query.eq('status', status);
       if (SEGMENTS.includes(segment)) query = query.eq('segment', segment);
       if (source) query = query.eq('source', String(source).slice(0, 30));

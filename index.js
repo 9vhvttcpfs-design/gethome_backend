@@ -1802,6 +1802,25 @@ async function verifyAdminToken(req) {
 
 // GetHome billing cycle: month ends on 28th
 // Payments on/after 28th count toward next month's cycle
+// An agent who signs up through an SA's referral link arrives with the SA code in
+// requested_gha_code. Attach them to that SA (so they show in the SA's pending agents).
+async function applySaReferral(userId, code, agentName) {
+  try {
+    const c = String(code || '').toUpperCase().trim();
+    if (!userId || !/^SA/.test(c)) return null;
+    const { data: sa } = await adminClient.from('service_agents').select('id, status').eq('sa_code', c).maybeSingle();
+    if (!sa || sa.status === 'inactive' || sa.status === 'closed') return null;
+    await adminClient.from('profiles').update({ sa_id: sa.id, requested_gha_code: null, referral_source: 'sa_referral' }).eq('id', userId);
+    await adminClient.from('notifications').insert([{
+      recipient_type: 'SA', recipient_id: sa.id, type: 'agent_referred',
+      title: 'New agent from your referral link',
+      message: (agentName || 'An agent') + ' registered through your link. Review and assign them to a GHA in your Agents tab.',
+      is_read: false,
+    }]);
+    return sa.id;
+  } catch (e) { console.error('applySaReferral failed (non-blocking):', e.message); return null; }
+}
+
 function getBillingMonth() {
   var now = new Date();
   var day = now.getDate();
@@ -9355,6 +9374,7 @@ app.post('/api/auth/agent-register', async (req, res) => {
 
     console.log('Agent profile created successfully:', JSON.stringify(agentInsert[0]));
     growth.linkSignup(req.body.session_id, newUserId, { role: 'agent' });
+    await applySaReferral(newUserId, requested_gha_code, fullName);
     recruit.linkProspect(newUserId, email, phone); // link a recruitment prospect with the same email/phone
     if (nin) await applyStoredNinVerification(newUserId, nin);
     if (cac) await applyStoredCacVerification(newUserId, cac);
@@ -9519,6 +9539,7 @@ app.post('/api/auth/create-agent-row', async (req, res) => {
     if (nin || nin_number) await applyStoredNinVerification(id, nin || nin_number);
     if (cac || cac_number) await applyStoredCacVerification(id, cac || cac_number);
 
+    await applySaReferral(id, requested_gha_code, full_name || name);
     // Check if agent was referred by a GHA via requested_gha_code
     const referralGhaCode = (requested_gha_code || '').toUpperCase().trim();
     if (referralGhaCode) {
@@ -13734,6 +13755,105 @@ app.get('/api/sa/weekly-reports', verifyStaffToken, async (req, res) => {
       .eq('sa_id', req.staffSession.staff_id).order('week_start', { ascending: false }).limit(26);
     if (error) return res.status(500).json({ error: error.message });
     res.json({ reports: data || [], current_week: mondayOf() });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ──────────────────────────────────────────────────────────
+// SA <-> GHA: activity monitoring and challenges
+// ──────────────────────────────────────────────────────────
+async function notifyStaff(type, id, ntype, title, message) {
+  try { await adminClient.from('notifications').insert([{ recipient_type: type, recipient_id: id, type: ntype, title, message, is_read: false }]); }
+  catch (e) { console.error('notifyStaff failed:', e.message); }
+}
+
+// GET /api/sa/gha-activity - one row per GHA on the SA's team with what they have been doing
+app.get('/api/sa/gha-activity', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'SA') return res.status(403).json({ error: 'SA access only' });
+    const saId = req.staffSession.staff_id;
+    const month = getBillingMonth();
+    const r = monthRange(month);
+    const { data: ghas } = await adminClient.from('gha_agents')
+      .select('id, gha_code, full_name, status, created_at').eq('sa_id', saId).or('status.is.null,status.neq.closed');
+    const ids = (ghas || []).map(function(g) { return g.id; });
+    if (!ids.length) return res.json({ month, activity: {} });
+    const [{ data: agents }, { data: insp }, { data: sess }, { data: chal }, { data: earn }] = await Promise.all([
+      adminClient.from('profiles').select('id, gha_id, status, created_at').in('gha_id', ids).eq('role', 'agent'),
+      adminClient.from('inspections').select('gha_id, status, created_at').in('gha_id', ids).gte('created_at', r.start).lt('created_at', r.end),
+      adminClient.from('staff_sessions').select('staff_id, created_at').eq('staff_role', 'GHA').in('staff_id', ids).order('created_at', { ascending: false }).limit(500),
+      adminClient.from('staff_challenges').select('gha_id, status').in('gha_id', ids),
+      adminClient.from('gha_earnings').select('gha_id, agent_id').eq('month_year', month).in('gha_id', ids),
+    ]);
+    var out = {};
+    ids.forEach(function(id) { out[id] = { agents_total: 0, agents_pending: 0, onboarded_this_month: 0, subscribed_this_month: 0, inspections_month: 0, inspections_done: 0, last_login: null, open_challenges: 0 }; });
+    (agents || []).forEach(function(a) {
+      var o = out[a.gha_id]; if (!o) return;
+      o.agents_total++;
+      if (a.status && a.status !== 'approved' && a.status !== 'active') o.agents_pending++;
+      if (a.created_at && a.created_at >= r.start && a.created_at < r.end) o.onboarded_this_month++;
+    });
+    var subSeen = {};
+    (earn || []).forEach(function(e) { var k = e.gha_id + ':' + e.agent_id; if (!subSeen[k] && out[e.gha_id]) { subSeen[k] = 1; out[e.gha_id].subscribed_this_month++; } });
+    (insp || []).forEach(function(i) {
+      var o = out[i.gha_id]; if (!o) return;
+      o.inspections_month++;
+      if (i.status === 'done' || i.status === 'confirmed') o.inspections_done++;
+    });
+    (sess || []).forEach(function(x) { var o = out[x.staff_id]; if (o && !o.last_login) o.last_login = x.created_at; });
+    (chal || []).forEach(function(c) { var o = out[c.gha_id]; if (o && c.status === 'open') o.open_challenges++; });
+    res.json({ month, activity: out });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GHA raises a challenge to their SA
+app.post('/api/gha/challenges', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'GHA') return res.status(403).json({ error: 'GHA access only' });
+    const title = String(req.body.title || '').trim().slice(0, 140);
+    const details = String(req.body.details || '').trim().slice(0, 2000);
+    if (!title) return res.status(400).json({ error: 'Please say what the challenge is' });
+    const { data: gha } = await adminClient.from('gha_agents').select('id, gha_code, full_name, sa_id').eq('id', req.staffSession.staff_id).maybeSingle();
+    if (!gha) return res.status(404).json({ error: 'GHA not found' });
+    const { data, error } = await adminClient.from('staff_challenges')
+      .insert([{ gha_id: gha.id, sa_id: gha.sa_id || null, title, details }]).select().single();
+    if (error) return res.status(500).json({ error: error.message });
+    if (gha.sa_id) await notifyStaff('SA', gha.sa_id, 'gha_challenge', 'Challenge from ' + (gha.gha_code || 'GHA'), (gha.full_name || gha.gha_code) + ': ' + title);
+    res.json({ success: true, challenge: data });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /api/gha/challenges - the GHA's own challenges and what the SA answered
+app.get('/api/gha/challenges', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'GHA') return res.status(403).json({ error: 'GHA access only' });
+    const { data } = await adminClient.from('staff_challenges').select('*').eq('gha_id', req.staffSession.staff_id).order('created_at', { ascending: false }).limit(50);
+    res.json({ challenges: data || [] });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// GET /api/sa/challenges - challenges raised by the SA's GHAs (optionally one GHA)
+app.get('/api/sa/challenges', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'SA') return res.status(403).json({ error: 'SA access only' });
+    let q = adminClient.from('staff_challenges').select('*').eq('sa_id', req.staffSession.staff_id).order('created_at', { ascending: false }).limit(200);
+    if (req.query.gha_id) q = q.eq('gha_id', String(req.query.gha_id));
+    const { data } = await q;
+    res.json({ challenges: data || [] });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// POST /api/sa/challenges/:id/resolve - SA answers and closes a challenge
+app.post('/api/sa/challenges/:id/resolve', verifyStaffToken, async (req, res) => {
+  try {
+    if (req.staffSession.staff_role !== 'SA') return res.status(403).json({ error: 'SA access only' });
+    const note = String(req.body.note || '').trim().slice(0, 2000);
+    const { data: ch } = await adminClient.from('staff_challenges').select('*').eq('id', req.params.id).eq('sa_id', req.staffSession.staff_id).maybeSingle();
+    if (!ch) return res.status(404).json({ error: 'Challenge not found' });
+    const { error } = await adminClient.from('staff_challenges')
+      .update({ status: 'resolved', resolution_note: note || null, resolved_at: new Date().toISOString() }).eq('id', ch.id);
+    if (error) return res.status(500).json({ error: error.message });
+    await notifyStaff('GHA', ch.gha_id, 'challenge_resolved', 'Your challenge was resolved', ch.title + (note ? ' - ' + note : ''));
+    res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
