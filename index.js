@@ -9761,10 +9761,6 @@ function cleanCustomaryDetails(raw) {
   if (!out.community) missing.push('the community / area name');
   if (!out.authority_name) missing.push('the name of the traditional ruler or community authority');
   if (!out.chain_note) missing.push('how the seller came to own the land (chain of ownership)');
-  if (!out.seller_id_path) missing.push("the seller's identification");
-  if (!out.allocation_paths.length) missing.push('the written allocation or ownership document');
-  if (!out.authority_path) missing.push("the community authority's confirmation");
-  if (!out.survey_path) missing.push('the survey plan');
   return { details: out, missing };
 }
 async function signedCustomaryDocs(d) {
