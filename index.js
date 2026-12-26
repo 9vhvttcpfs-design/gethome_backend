@@ -11586,14 +11586,28 @@ app.post('/api/flutterwave/webhook', async (req, res) => {
         var waLink = 'https://wa.me/' + formatWaNumber(saWhatsapp) + '?text=' + waMsg;
 
         // Get the SA for this property
+        // An SA is involved ONLY when the customer paid for GHA accompaniment AND the
+        // listing's agent belongs to a GHA that sits under that SA. Plain inspection
+        // fees (no GHA assistance) never reach an SA - GetHome admin handles them.
         var inspSaId = null;
-        if (inspProp.created_by) {
+        if (inspGhaWanted && inspProp.created_by) {
           const { data: agentProf } = await adminClient
             .from('profiles')
-            .select('sa_id')
+            .select('gha_id')
             .eq('id', inspProp.created_by)
-            .single();
-          inspSaId = agentProf?.sa_id || null;
+            .maybeSingle();
+          if (agentProf?.gha_id) {
+            const { data: agentGha } = await adminClient
+              .from('gha_agents')
+              .select('sa_id, status')
+              .eq('id', agentProf.gha_id)
+              .maybeSingle();
+            if (agentGha && agentGha.sa_id && agentGha.status !== 'inactive' && agentGha.status !== 'closed') {
+              const { data: ownerSa } = await adminClient
+                .from('service_agents').select('status').eq('id', agentGha.sa_id).maybeSingle();
+              if (ownerSa && ownerSa.status !== 'inactive' && ownerSa.status !== 'closed') inspSaId = agentGha.sa_id;
+            }
+          }
         }
 
         // Find the pending inspection record pre-created at payment initialization
@@ -11708,8 +11722,8 @@ app.post('/api/flutterwave/webhook', async (req, res) => {
           recipient_type: 'ADMIN',
           recipient_id: '00000000-0000-0000-0000-000000000000',
           type: 'inspection_fee_paid',
-          title: 'Inspection Fee Paid: ₦' + inspFeeAmount.toLocaleString(),
-          message: (inspCustomerName || inspCustomerEmail) + ' paid inspection fee for ' + (inspProp.title || 'property'),
+          title: 'Inspection Fee Paid: ₦' + inspFeeAmount.toLocaleString() + (inspGhaWanted && !inspSaId ? ' (GHA requested)' : ''),
+          message: (inspCustomerName || inspCustomerEmail) + ' paid inspection fee for ' + (inspProp.title || 'property') + (inspGhaWanted ? (inspSaId ? '. GHA accompaniment paid; the SA has been notified.' : '. GHA accompaniment was paid but the listing agent is not under a GHA with an active SA - please assign manually.') : '. No GHA accompaniment requested.'),
           is_read: false,
           meta: JSON.stringify({ whatsapp_link: waLink, property_id: inspPropertyId }),
         }]);
