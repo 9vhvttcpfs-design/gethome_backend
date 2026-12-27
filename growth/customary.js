@@ -2,7 +2,7 @@
 // Safe before the migration has run (the column does not exist -> nothing is hidden).
 async function hiddenCustomaryIds(db) {
   try {
-    const { data, error } = await db.from('properties').select('id').eq('ownership_type', 'customary').neq('customary_status', 'approved').limit(1000);
+    const { data, error } = await db.from('properties').select('id').eq('ownership_type', 'customary').eq('customary_status', 'rejected').limit(1000);
     if (error) return [];
     return (data || []).map((r) => r.id);
   } catch (e) { return []; }

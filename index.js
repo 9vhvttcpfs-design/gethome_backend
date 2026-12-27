@@ -625,10 +625,10 @@ app.post('/api/upload-kyc', kycUpload.single('file'), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'No file provided' });
     if (!req.file.buffer) return res.status(400).json({ error: 'No file buffer received' });
     const { userId, fileName } = req.body;
-    const safeName = fileName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const filePath = `${userId || user.id}/${safeName}_${Date.now()}.${req.file.originalname.split('.').pop()}`;
+    const safeName = String(fileName || 'doc').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filePath = `${user.id}/${safeName}_${Date.now()}.${req.file.originalname.split('.').pop()}`;
     // Upload to private KYC bucket - NOT public
-    const { data, error } = await supabase.storage
+    const { data, error } = await adminClient.storage
       .from(KYC_BUCKET)
       .upload(filePath, req.file.buffer, {
         contentType: req.file.mimetype,
@@ -9722,11 +9722,11 @@ app.get('/api/auth/me', async (req, res) => {
 // Admin/SA deposit screens read them from their own authenticated endpoints (/api/admin/deposits, /api/sa/deposits).
 // ──────────────────────────────────────────────────────────
 // CUSTOMARY / COMMUNITY PROPERTIES ("Customary claim")
-// Listed with a clear buyer warning; hidden until an admin or a GHA approves.
+// Live straight away with a Customary claim label and buyer warning; an admin or GHA review can reject it, which takes it down.
 // GetHome never treats a chief's letter as verification of legal title.
 // ──────────────────────────────────────────────────────────
 function isPubliclyListed(p) {
-  return !p || p.ownership_type !== 'customary' || p.customary_status === 'approved';
+  return !p || p.ownership_type !== 'customary' || p.customary_status !== 'rejected';
 }
 function customarySummary(p) {
   if (!p || p.ownership_type !== 'customary') return null;
@@ -9820,11 +9820,11 @@ async function reviewCustomaryListing(propertyId, decision, note, legalSearchDon
   if (agent && agent.email) {
     setImmediate(async function() {
       try {
-        await sendCustomerEmail(agent.email, decision === 'approve' ? 'Your customary listing is live on GetHome' : 'Your customary listing was not approved',
+        await sendCustomerEmail(agent.email, decision === 'approve' ? 'Your customary listing is live on GetHome' : 'Your customary listing was taken down',
           'Hello ' + (agent.full_name || 'Agent') + ',\n\n' +
           (decision === 'approve'
             ? 'Your listing "' + prop.title + '" has been approved and is now visible to buyers as a Customary claim. GetHome has not certified legal ownership, and buyers are told to run their own legal and land registry checks.'
-            : 'Your listing "' + prop.title + '" was not approved.\nReason: ' + cleanNote + '\n\nYou can correct the documents and submit it again.') +
+            : 'Your listing "' + prop.title + '" was taken down after review.\nReason: ' + cleanNote + '\n\nYou can correct the documents and submit it again.') +
           '\n\nThe GetHome Team\nhttps://trygethome.online');
       } catch (e) { console.error('customary review email failed:', e.message); }
     });
@@ -9889,7 +9889,7 @@ app.get('/api/properties', async (req, res) => {
       console.error('Supabase properties error:', error.message, '| code:', error.code);
       return res.status(500).json({ error: error.message });
     }
-    // Customary listings stay hidden until approved, except to their own agent and to admin
+    // Customary listings are public unless rejected; a rejected one is visible only to its own agent and to admin
     var viewerId = null, viewerIsAdmin = false;
     var viewerTok = (req.headers.authorization || '').replace('Bearer ', '').trim();
     if (viewerTok && (dataAll || []).some(function(p) { return !isPubliclyListed(p); })) {
@@ -10234,8 +10234,8 @@ app.post('/api/properties', async (req, res) => {
     }
 
     if (isCustomaryListing && data && data[0]) {
-      await notifyStaff('ADMIN', '00000000-0000-0000-0000-000000000000', 'customary_pending', 'Customary listing awaiting review', title + ' (' + location + ')');
-      if (profileData.gha_id) await notifyStaff('GHA', profileData.gha_id, 'customary_pending', 'Customary listing from your agent', title + ' (' + location + ') needs your review or an admin\'s.');
+      await notifyStaff('ADMIN', '00000000-0000-0000-0000-000000000000', 'customary_pending', 'Customary listing went live - please review', title + ' (' + location + ')');
+      if (profileData.gha_id) await notifyStaff('GHA', profileData.gha_id, 'customary_pending', 'Customary listing from your agent', title + ' (' + location + ') is live as a Customary claim. Please review it.');
     }
 
     // Set agent_display_name using agency name or agent name
