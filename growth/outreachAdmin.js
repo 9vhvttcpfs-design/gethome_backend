@@ -345,6 +345,7 @@ module.exports = function mountOutreachAdmin(app, db) {
     const vals = [...new Set(values.filter(Boolean))];
     if (!vals.length) return;
     await db.from('gx_suppressions').upsert(vals.map((v) => ({ value: v, reason, added_by: by })), { onConflict: 'value', ignoreDuplicates: true });
+    if (reason === 'bounce') return; // a bad address is blocked, but the business can still be called
     for (const v of vals) {
       if (v.includes('@')) { await db.from('gx_prospects').update({ do_not_contact: true }).eq('email', v); await db.from('gx_leads').update({ do_not_contact: true }).eq('email', v); }
       else { await db.from('gx_prospects').update({ do_not_contact: true }).eq('phone', v); await db.from('gx_leads').update({ do_not_contact: true }).eq('phone', v); }

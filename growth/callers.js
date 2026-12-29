@@ -183,6 +183,13 @@ module.exports = function mountCallers(app, db) {
         .select('*, prospect:gx_prospects(name, agency_name, phone, city, state, notes, category, type, next_follow_up)')
         .eq('caller_id', req.caller.id).eq('status', 'pending').order('assigned_at', { ascending: true }).limit(500);
       if (error) throw error;
+      // Tell the caller when the email we hold bounced, so they can ask for the right one.
+      const ids = (waiting || []).map((w) => w.prospect_id).filter(Boolean);
+      if (ids.length) {
+        const { data: bad } = await db.from('gx_prospect_contacts').select('prospect_id, value').eq('channel', 'email').eq('verification_status', 'bounced').in('prospect_id', ids);
+        const by = {}; (bad || []).forEach((c) => { by[c.prospect_id] = c.value; });
+        waiting.forEach((w) => { if (by[w.prospect_id]) w.bounced_email = by[w.prospect_id]; });
+      }
       const { count: done } = await db.from('gx_call_assignments').select('id', { count: 'exact', head: true }).eq('caller_id', req.caller.id).eq('completed_date', today);
       res.json({
         caller: publicCaller(req.caller),

@@ -109,6 +109,7 @@ function card(w){
   c.appendChild(mk('div','sub',[pr.city,pr.state].filter(Boolean).join(', ')));
   c.appendChild(mk('div','phone',pr.phone?'+'+String(pr.phone).replace(/^\\+/,''):'No number'));
   if(w.is_callback&&pr.next_follow_up)c.appendChild(mk('div','msg err','Call back asked for: '+new Date(pr.next_follow_up).toLocaleString()));
+  if(w.bounced_email)c.appendChild(mk('div','msg err','Email to '+w.bounced_email+' bounced. Ask for the correct address and put it in your notes.'));
   if(pr.notes)c.appendChild(mk('div','sub',pr.notes));
   var row=mk('div');row.style.marginTop='8px';
   if(pr.phone){var a=mk('a','call','Call');a.href='tel:+'+String(pr.phone).replace(/\\D/g,'');a.onclick=function(){started[w.id]=new Date().toISOString();};row.appendChild(a);}

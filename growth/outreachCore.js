@@ -20,6 +20,8 @@ async function suppressValues(db, values, reason, by) {
   const vals = [...new Set((values || []).filter(Boolean))];
   if (!vals.length) return;
   await db.from('gx_suppressions').upsert(vals.map((v) => ({ value: v, reason: reason || 'opt_out', added_by: by || 'system' })), { onConflict: 'value', ignoreDuplicates: true });
+  // A bounce only means that address is bad: it stays blocked, but the business can still be called.
+  if (reason === 'bounce') return;
   for (const v of vals) {
     const col = v.includes('@') ? 'email' : 'phone';
     await db.from('gx_prospects').update({ do_not_contact: true }).eq(col, v);
