@@ -7249,67 +7249,105 @@ function dpImage(url){
   return DP_IMG[url];
 }
 var DP_ICON={house:'\\uD83C\\uDFE0',shield:'\\uD83D\\uDEE1\\uFE0F',chart:'\\uD83D\\uDCC8',hands:'\\uD83E\\uDD1D'};
+// Makes the white box around an uploaded logo see-through (only white touching the edges, so white inside the logo stays).
+// dark = the logo is mostly dark ink, which needs a white plate to be readable on the dark green poster.
+function dpCleanLogo(img){
+  try{
+    var w=img.width,h=img.height,k=Math.min(1,900/Math.max(w,h));w=Math.max(1,Math.round(w*k));h=Math.max(1,Math.round(h*k));
+    var c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d');x.drawImage(img,0,0,w,h);
+    var d=x.getImageData(0,0,w,h),p=d.data,seen=new Uint8Array(w*h),stack=[];
+    function push(i){if(!seen[i]){seen[i]=1;stack.push(i);}}
+    for(var a=0;a<w;a++){push(a);push((h-1)*w+a);}
+    for(var b=0;b<h;b++){push(b*w);push(b*w+w-1);}
+    while(stack.length){
+      var i=stack.pop(),o=i*4,low=Math.min(p[o],p[o+1],p[o+2]);
+      if(p[o+3]>20&&low<190)continue;
+      if(p[o+3]>20&&low<232){p[o+3]=Math.round(p[o+3]*(232-low)/42);continue;}
+      p[o+3]=0;
+      var px=i%w;if(px>0)push(i-1);if(px<w-1)push(i+1);if(i>=w)push(i-w);if(i<w*(h-1))push(i+w);
+    }
+    x.putImageData(d,0,0);
+    var l=w,t=h,r=0,bt=0,solid=0,ink=0;
+    for(var y=0;y<h;y++)for(var q=0;q<w;q++){var n=(y*w+q)*4;if(p[n+3]<40)continue;solid++;if(p[n]*0.3+p[n+1]*0.59+p[n+2]*0.11<90)ink++;if(q<l)l=q;if(q>r)r=q;if(y<t)t=y;if(y>bt)bt=y;}
+    if(!solid)return {img:img,dark:true};
+    var out=document.createElement('canvas');out.width=r-l+1;out.height=bt-t+1;out.getContext('2d').drawImage(c,l,t,out.width,out.height,0,0,out.width,out.height);
+    return {img:out,dark:ink/solid>0.3};
+  }catch(e){return {img:img,dark:true};}
+}
 function dpPoster(spec,brand){
   var heroUrl=(spec.hero!=null&&brand.heroes&&brand.heroes[spec.hero])||null;
   return Promise.all([dpImage(brand.logo_url||'/gethome-pin.png'),dpImage(heroUrl)]).then(function(r){
-    var logo=r[0],hero=r[1],W=1080,H=spec.tall?1920:1350,off=spec.tall?285:0;
+    var hero=r[1],W=1080,H=spec.tall?1920:1350,off=spec.tall?285:0;
     var c=document.createElement('canvas');c.width=W;c.height=H;var x=c.getContext('2d');
     var F='"Plus Jakarta Sans","Segoe UI",Roboto,Helvetica,Arial,sans-serif';
     function font(w,s,it){x.font=(it?'italic ':'')+w+' '+s+'px '+F;}
-    var G='#16a34a',DG='#0b3d24',DK='#0a2f1c';
-    var bg=x.createLinearGradient(0,0,0,H);bg.addColorStop(0,'#e8f6ee');bg.addColorStop(0.5,'#ffffff');bg.addColorStop(1,'#f1faf4');x.fillStyle=bg;x.fillRect(0,0,W,H);
-    var glow=x.createRadialGradient(W*0.78,off+160,20,W*0.78,off+160,520);glow.addColorStop(0,'rgba(186,230,253,0.55)');glow.addColorStop(1,'rgba(255,255,255,0)');x.fillStyle=glow;x.fillRect(0,0,W,H);
+    var LIME='#4ade80',DK='#052e1a',SOFT='#d1fae5';
+    // Shrinks the text until it fits the width in the allowed number of lines, so words never run into each other.
+    function fit(text,weight,size,width,max){
+      for(;;){
+        font(weight,size);var lines=wrapLines(x,text,width,99);
+        if(size<=18||(lines.length<=max&&lines.every(function(l){return x.measureText(l).width<=width;})))return {size:size,lines:lines.slice(0,max)};
+        size-=2;
+      }
+    }
+    var bg=x.createLinearGradient(0,0,W*0.4,H);bg.addColorStop(0,'#0b4d2c');bg.addColorStop(0.55,'#073a21');bg.addColorStop(1,'#042214');x.fillStyle=bg;x.fillRect(0,0,W,H);
+    var glow=x.createRadialGradient(W*0.85,off+180,20,W*0.85,off+180,640);glow.addColorStop(0,'rgba(74,222,128,0.28)');glow.addColorStop(1,'rgba(74,222,128,0)');x.fillStyle=glow;x.fillRect(0,0,W,H);
     x.save();x.translate(0,off);
-    // hero photo on the right, faded into the background on its left edge
+    // photo on the right, faded into the green on its left and bottom edges; words stay in their own column
     if(hero){
-      var hc=document.createElement('canvas');hc.width=640;hc.height=900;var hx=hc.getContext('2d');
-      var s=Math.max(640/hero.width,900/hero.height);hx.drawImage(hero,(640-hero.width*s)/2,(900-hero.height*s)/2,hero.width*s,hero.height*s);
-      hx.globalCompositeOperation='destination-in';var m=hx.createLinearGradient(0,0,640,0);m.addColorStop(0,'rgba(0,0,0,0)');m.addColorStop(0.35,'rgba(0,0,0,1)');hx.fillStyle=m;hx.fillRect(0,0,640,900);
-      x.drawImage(hc,440,40);
-    }else{x.fillStyle='rgba(22,163,74,0.10)';x.beginPath();x.arc(W-150,380,330,0,Math.PI*2);x.fill();}
-    // logo (the uploaded file, never redrawn)
+      var hc=document.createElement('canvas');hc.width=480;hc.height=900;var hx=hc.getContext('2d');
+      var s=Math.max(480/hero.width,900/hero.height);hx.drawImage(hero,(480-hero.width*s)/2,(900-hero.height*s)/2,hero.width*s,hero.height*s);
+      hx.globalCompositeOperation='destination-in';
+      var m=hx.createLinearGradient(0,0,480,0);m.addColorStop(0,'rgba(0,0,0,0)');m.addColorStop(0.3,'rgba(0,0,0,1)');hx.fillStyle=m;hx.fillRect(0,0,480,900);
+      var m2=hx.createLinearGradient(0,0,0,900);m2.addColorStop(0.78,'rgba(0,0,0,1)');m2.addColorStop(1,'rgba(0,0,0,0)');hx.fillStyle=m2;hx.fillRect(0,0,480,900);
+      x.drawImage(hc,600,30);
+    }else{x.fillStyle='rgba(74,222,128,0.08)';x.beginPath();x.arc(W-90,330,300,0,Math.PI*2);x.fill();}
+    var col=hero?540:940;
+    // logo (the uploaded file with its white box removed; never redrawn)
+    var L=r[0]?dpCleanLogo(r[0]):null,logo=L&&L.img;
     if(logo&&logo.width/logo.height<1.5){
       // a pin on its own: place the name beside it
-      var ps=150/logo.height,pw2=logo.width*ps;x.globalCompositeOperation='multiply';x.drawImage(logo,50,36,pw2,150);x.globalCompositeOperation='source-over';
-      font('900',84);x.fillStyle=DG;x.fillText('Get',50+pw2+10,112);var gw2=x.measureText('Get').width;x.fillText('Home',50+pw2+10+gw2,112);
-      font('700',22);x.fillStyle='#334155';if('letterSpacing' in x)x.letterSpacing='7px';x.fillText('REAL ESTATE LTD',50+pw2+14,150);if('letterSpacing' in x)x.letterSpacing='0px';
-    }else if(logo){var ls=Math.min(430/logo.width,150/logo.height);x.drawImage(logo,60,40,logo.width*ls,logo.height*ls);}
-    else{font('900',64);x.fillStyle=DG;x.fillText('GetHome',60,110);font('600',24);x.fillStyle='#475569';x.fillText('Upload your logo in the Brand kit',60,150);}
-    if(spec.slogan){font('600',30,true);x.fillStyle=DG;x.fillText(spec.slogan,70,222);}
-    // headline block
+      var ps=150/logo.height,pw2=logo.width*ps;x.drawImage(logo,56,36,pw2,150);
+      var nx=56+pw2+18;font('900',76);x.fillStyle='#ffffff';x.fillText('Get',nx,116);x.fillStyle=LIME;x.fillText('Home',nx+x.measureText('Get').width,116);
+      font('700',20);x.fillStyle=SOFT;if('letterSpacing' in x)x.letterSpacing='6px';x.fillText('REAL ESTATE LTD',nx+4,154);if('letterSpacing' in x)x.letterSpacing='0px';
+    }else if(logo){
+      var ls=Math.min(420/logo.width,130/logo.height),lw=logo.width*ls,lh=logo.height*ls;
+      if(L.dark)roundBox(x,44,36,lw+40,lh+28,20,'#ffffff');
+      x.drawImage(logo,64,50,lw,lh);
+    }else{font('900',64);x.fillStyle='#ffffff';x.fillText('GetHome',60,110);font('600',24);x.fillStyle=SOFT;x.fillText('Upload your logo in the Brand kit',60,150);}
     x.textBaseline='alphabetic';
-    font('900',92);x.fillStyle=DK;x.fillText(spec.headline,60,330);
-    font('900',86);var hw=x.measureText(spec.highlight).width;roundBox(x,40,355,hw+60,112,32,G);x.fillStyle='#ffffff';x.fillText(spec.highlight,70,440);
-    font('900',92);x.fillStyle=DK;x.fillText(spec.headline2,60,565);
-    var uw=x.measureText(spec.headline2).width;x.strokeStyle=G;x.lineWidth=7;x.lineCap='round';x.beginPath();x.moveTo(60,585);x.quadraticCurveTo(60+uw/2,599,60+uw,581);x.stroke();
-    // sub line or offer card
+    if(spec.slogan){var sl=fit(spec.slogan,'600',30,col,1);font('600',sl.size,true);x.fillStyle=LIME;x.fillText(spec.slogan,60,228);}
+    // headline block
+    var h1=fit(spec.headline,'900',88,col,1);font('900',h1.size);x.fillStyle='#ffffff';x.fillText(spec.headline,60,336);
+    var h2=fit(spec.highlight,'900',82,col-40,1);font('900',h2.size);roundBox(x,44,368,x.measureText(spec.highlight).width+48,108,28,LIME);x.fillStyle=DK;x.fillText(spec.highlight,68,422+h2.size*0.34);
+    var h3=fit(spec.headline2,'900',88,col,1);font('900',h3.size);x.fillStyle='#ffffff';x.fillText(spec.headline2,60,572);
+    var uw=x.measureText(spec.headline2).width;x.strokeStyle=LIME;x.lineWidth=7;x.lineCap='round';x.beginPath();x.moveTo(60,594);x.quadraticCurveTo(60+uw/2,608,60+uw,590);x.stroke();
+    // sub line, then the offer card when there is one
+    var sub=spec.offer?fit(spec.sub,'500',34,col,3):fit(spec.sub,'500',44,col,5),lead=Math.round(sub.size*1.35);
+    font('500',sub.size);x.fillStyle=SOFT;sub.lines.forEach(function(l,i){x.fillText(l,60,(spec.offer?652:676)+i*lead);});
     if(spec.offer){
-      font('600',34);x.fillStyle='#14532d';wrapLines(x,spec.sub,560,3).forEach(function(l,i){x.fillText(l,60,646+i*42);});
-      roundBox(x,36,752,620,200,30,'#ffffff');x.strokeStyle=G;x.lineWidth=4;x.stroke();
-      font('400',110);x.fillStyle='#000';x.fillText('\\uD83C\\uDF81',56,890);
-      font('800',38);x.fillStyle=DK;x.fillText('Get',205,812);var gw=x.measureText('Get ').width;
-      font('900',62);var ol=wrapLines(x,spec.offer.big,420-gw,2);ol.forEach(function(l,i){x.fillText(l,205+(i===0?gw:0),812+i*64);});
-      var py=812+(ol.length-1)*64+20;font('800',34);var pw=x.measureText(spec.offer.small).width;roundBox(x,205,py,pw+64,58,29,'#facc15');x.fillStyle=DK;x.fillText(spec.offer.small,237,py+41);
-    }else{
-      roundBox(x,36,700,640,250,30,'#ffffff');x.strokeStyle=G;x.lineWidth=4;x.stroke();
-      font('700',42);x.fillStyle='#14532d';wrapLines(x,spec.sub,560,4).forEach(function(l,i){x.fillText(l,70,775+i*58);});
+      roundBox(x,44,776,700,166,28,'#ffffff');
+      font('400',92);x.fillStyle='#000';x.fillText('\\uD83C\\uDF81',64,893);
+      var big='Get '+spec.offer.big,o1=fit(big,'900',54,530,1);font('900',o1.size);x.fillStyle=DK;x.fillText(big,190,842);
+      var o2=fit(spec.offer.small,'800',32,480,1);font('800',o2.size);roundBox(x,190,866,x.measureText(spec.offer.small).width+52,54,27,'#facc15');x.fillStyle=DK;x.fillText(spec.offer.small,216,904);
     }
     // four benefits
     var bw=(W-80)/4;
     for(var i=0;i<4;i++){var b=spec.benefits[i];if(!b)continue;var cx=40+bw*i+bw/2;
-      x.fillStyle='#ecfdf3';x.beginPath();x.arc(cx,1020,46,0,Math.PI*2);x.fill();x.strokeStyle=G;x.lineWidth=4;x.stroke();
-      font('400',46);x.fillStyle='#000';x.textAlign='center';x.fillText(DP_ICON[b.icon]||'\\u2714',cx,1036);
-      font('800',24);x.fillStyle=DG;wrapLines(x,b.label,bw-16,2).forEach(function(l,k){x.fillText(l,cx,1102+k*28);});x.textAlign='left';
-      if(i>0){x.strokeStyle='#cbd5e1';x.lineWidth=2;x.beginPath();x.moveTo(40+bw*i,980);x.lineTo(40+bw*i,1125);x.stroke();}
+      x.fillStyle='#ecfdf3';x.beginPath();x.arc(cx,1006,42,0,Math.PI*2);x.fill();x.strokeStyle=LIME;x.lineWidth=4;x.stroke();
+      x.textAlign='center';font('400',42);x.fillStyle='#000';x.fillText(DP_ICON[b.icon]||'\\u2714',cx,1021);
+      var bl=fit(b.label,'800',25,bw-24,2);font('800',bl.size);x.fillStyle='#ffffff';bl.lines.forEach(function(l,k){x.fillText(l,cx,1086+k*29);});x.textAlign='left';
+      if(i>0){x.strokeStyle='rgba(255,255,255,0.22)';x.lineWidth=2;x.beginPath();x.moveTo(40+bw*i,975);x.lineTo(40+bw*i,1125);x.stroke();}
     }
     x.restore();
     // footer band first, then the call-to-action straddling its top edge
-    var fy=off+1235;x.fillStyle=DK;x.fillRect(0,fy,W,H-fy);
-    x.textAlign='center';font('800',40);x.fillStyle='#ffffff';x.fillText(spec.website+'   |   '+spec.whatsapp,W/2,fy+(spec.tall?86:68));
-    if(spec.tagline){font('500',27,true);x.fillStyle='#bbf7d0';x.fillText(spec.tagline,W/2,fy+(spec.tall?130:104));}
-    x.save();x.translate(0,off);
-    font('900',44);var cw=x.measureText(spec.cta).width+150;roundBox(x,(W-cw)/2,1160,cw,86,43,G);x.strokeStyle='#ffffff';x.lineWidth=6;x.stroke();x.fillStyle='#fff';x.textAlign='center';x.fillText('\\u279C  '+spec.cta,W/2,1218);x.textAlign='left';
-    x.restore();
+    var fy=off+1210;x.fillStyle='#021a0f';x.fillRect(0,fy,W,H-fy);x.fillStyle=LIME;x.fillRect(0,fy,W,3);
+    x.textAlign='center';
+    var cta='\\u279C  '+spec.cta,ct=fit(cta,'900',40,760,1);font('900',ct.size);var cw=x.measureText(cta).width+110;
+    roundBox(x,(W-cw)/2,off+1168,cw,82,41,LIME);x.fillStyle=DK;x.fillText(cta,W/2,off+1209+ct.size*0.35);
+    var contact=spec.website+'   |   '+spec.whatsapp,cf=fit(contact,'800',36,1000,1);font('800',cf.size);x.fillStyle='#ffffff';x.fillText(contact,W/2,off+1293);
+    if(spec.tagline){var tg=fit(spec.tagline,'500',25,1000,1);font('500',tg.size,true);x.fillStyle='#a7f3d0';x.fillText(spec.tagline,W/2,off+1330);}
+    x.textAlign='left';
     return c;
   });
 }
@@ -7330,7 +7368,7 @@ function loadDaily(){
     ht.appendChild(mk('div','ap-status',cfg.enabled?'Daily posts are ON':'Daily posts are OFF'));
     ht.appendChild(mk('div','ap-sub',cfg.enabled?'A new set of posters and captions is made every day at '+cfg.hour+':00 Lagos time for '+cfg.platforms.length+' platform'+(cfg.platforms.length===1?'':'s')+'.':'Nothing is made automatically. You can still make posts by hand below.'));
     hero.appendChild(ht);list.appendChild(hero);
-    list.appendChild(mk('p','ap-sub','Each day the system makes a ready-to-post poster and caption for every platform you switch on, in the GetHome style, using your real logo. Post it on the platform, then tap Posted so it is recorded. '+(d.ai?'AI freshens the wording within strict rules.':'AI is not configured, so the approved wording library is used.')));
+    list.appendChild(mk('p','ap-sub','Each day the system makes a ready-to-post poster and caption for every platform you switch on, in the GetHome style, using your real logo. Post it on the platform, then tap Posted so it is recorded. '+(d.ai?'The words are written for you by AI, aimed at customers, agents and service providers in turn. You do not need to type anything.':'AI is not configured (no ANTHROPIC_API_KEY on the server), so words come from the built-in wording library.')));
 
     // Today numbers
     var today=section('Today');var tiles=mk('div','ap-tiles');
@@ -7350,7 +7388,7 @@ function loadDaily(){
     var tl=mk('div','ap-lbl','Themes');tl.style.marginTop='10px';s2.appendChild(tl);var tr=mk('div','ap-chips');s2.appendChild(tr);var tc={};d.themes.forEach(function(t){tc[t.id]=chip(tr,t.label,cfg.themes.indexOf(t.id)!==-1);});
 
     // 3. Poster text
-    var s3=section('3. Poster wording','The offer and contact details that appear on every poster.');
+    var s3=section('3. Offer and contacts','Headlines and captions are written for you. These are only the offer and contact details printed on the posters; the defaults are already filled in.');
     var g3=mk('div','ap-grid');s3.appendChild(g3);
     function tf(label,key){var i=mk('input');i.value=cfg[key]||'';field(g3,label,i);return i;}
     var f1=tf('Agent offer','agent_offer'),f2=tf('Small line under the offer','agent_offer_small'),f3=tf('WhatsApp number','whatsapp'),f4=tf('Website','website'),f5=tf('Tagline','tagline'),f6=tf('Slogan under the logo','slogan');
@@ -7405,7 +7443,7 @@ function loadDaily(){
       box.appendChild(right);ps.appendChild(box);
       if(!spec){holder.textContent='No poster for this item.';return;}
       dpPoster(spec,brand).then(function(c){cv=c;holder.textContent='';c.style.cssText='width:100%;border-radius:8px;border:1px solid #e2e8f0';holder.appendChild(c);
-        if(!it.media_url&&!posted){dpBlob(c).then(function(b){return uploadMedia(new File([b],'poster.jpg',{type:'image/jpeg'}));}).then(function(m){return api('/api/growth/marketing/content/'+it.id,'PATCH',{media_url:m.url,media_type:'image'});}).catch(function(){});}
+        if(!posted&&(!it.media_url||!(spec.v>=2))){dpBlob(c).then(function(b){return uploadMedia(new File([b],'poster.jpg',{type:'image/jpeg'}));}).then(function(m){return api('/api/growth/marketing/content/'+it.id,'PATCH',{media_url:m.url,media_type:'image'}).then(function(){it.media_url=m.url;});}).catch(function(){});}
       }).catch(function(e){holder.textContent='Could not draw: '+e.message;});
     });
 

@@ -28,11 +28,25 @@ const DEFAULTS = {
 };
 const DEFAULT_BRAND = { logo_url: null, heroes: [], examples: [] };
 
+// Who each theme speaks to, and the only facts the AI may use.
+const AUDIENCE = {
+  customer_traction: { who: 'people in Nigeria looking to rent, buy or book a shortlet', facts: 'GetHome lists houses, apartments, lands and shortlets from verified agents. Fees are shown upfront. You can book an inspection before paying.' },
+  services_customers: { who: 'home owners and tenants who need a home service', facts: 'GetHome Services lets you book moving, cleaning, fumigation, interior decor, security systems and solar installation from approved providers.' },
+  trust_tips: { who: 'house hunters worried about scams', facts: 'Never pay for a property you have not seen. On GetHome you can check that an agent is verified and book an inspection first.' },
+  agent_signups: { who: 'real estate agents and agencies', facts: 'Agents and agencies can register on GetHome, list their properties, show they are verified and reach property seekers across Nigeria.' },
+  provider_signups: { who: 'moving, cleaning, fumigation, interior decor, security and solar businesses', facts: 'Providers can join GetHome Services, offer one or more services, show photos of their work, get approved and reach customers looking for them.' },
+  shortlet_hosts: { who: 'shortlet agents and hosts', facts: 'Shortlet agents can list apartments on GetHome, reach more guests and mark a listing booked in one tap.' },
+};
+const ANGLES = ['a relatable everyday frustration', 'an ambition or dream', 'a direct question', 'a bold short statement', 'peace of mind and trust', 'saving time and stress'];
+
 // Approved copy. Only facts GetHome can stand behind; the offer text comes from the admin's settings.
 function library(cfg) {
   const offer = { big: cfg.agent_offer, small: cfg.agent_offer_small, tag: 'gift' };
   return {
     agent_signups: [
+      { headline: 'Your Listings', highlight: 'Deserve', headline2: 'to be Seen', sub: 'List on GetHome and let property seekers across Nigeria find you.', offer,
+        benefits: [['house', 'List Your Properties'], ['shield', 'Build Credibility'], ['chart', 'Grow Your Business'], ['hands', 'Trusted Network']], cta: 'Register Now',
+        caption: 'Agents, let property seekers find you. List on GetHome and show your properties to people who are ready to inspect.' + ' Register and get ' + cfg.agent_offer + ' ' + cfg.agent_offer_small, link: SITE + '/' },
       { headline: 'Agents,', highlight: 'Register with', headline2: 'GetHome!', sub: 'Showcase your properties to more serious buyers and renters across Nigeria.', offer,
         benefits: [['house', 'Reach More Buyers'], ['shield', 'Build Your Credibility'], ['chart', 'Grow Your Business'], ['hands', 'Be Part of a Trusted Network']], cta: 'Register Now',
         caption: 'Real estate agents and agencies: list your properties on GetHome and get in front of more serious buyers and renters across Nigeria. Register today and get ' + cfg.agent_offer + ' ' + cfg.agent_offer_small, link: SITE + '/' },
@@ -41,6 +55,9 @@ function library(cfg) {
         caption: 'Growing an agency? GetHome helps you reach more property seekers and show customers you are verified. Register and get ' + cfg.agent_offer + ' ' + cfg.agent_offer_small, link: SITE + '/' },
     ],
     customer_traction: [
+      { headline: 'House Hunting?', highlight: 'Start Here', headline2: 'on GetHome', sub: 'Find homes, lands and shortlets and book your inspection before you pay.', offer: null,
+        benefits: [['house', 'Homes & Lands'], ['shield', 'Verified Agents'], ['chart', 'Clear Fees'], ['hands', 'Book Inspections']], cta: 'Start Searching',
+        caption: 'House hunting does not have to be stressful. Search homes, lands and shortlets on GetHome and book an inspection with a verified agent.', link: SITE + '/' },
       { headline: 'Find Your', highlight: 'Next Home', headline2: 'with GetHome', sub: 'Homes for rent, sale and shortlets from verified agents across Nigeria.', offer: null,
         benefits: [['shield', 'Verified Agents'], ['house', 'Book Inspections'], ['chart', 'Fees Shown Upfront'], ['hands', 'Trusted Network']], cta: 'Start Searching',
         caption: 'Looking for a place to rent, buy or stay? Search homes and shortlets from verified agents across Nigeria on GetHome, and book an inspection before you pay.', link: SITE + '/' },
@@ -49,11 +66,17 @@ function library(cfg) {
         caption: 'Houses, apartments, lands and shortlets in one app. See fees up front and book an inspection with a verified agent. Start on GetHome.', link: SITE + '/' },
     ],
     services_customers: [
+      { headline: 'Moving House?', highlight: 'Get Help', headline2: 'on GetHome', sub: 'Book movers, cleaners, fumigation and more for your new place.', offer: null,
+        benefits: [['house', 'Movers & Cleaners'], ['shield', 'Approved Providers'], ['chart', 'Fumigation'], ['hands', 'Decor & Solar']], cta: 'Book a Service',
+        caption: 'Moving into a new place? Book movers, cleaners and fumigation from approved providers on GetHome Services.', link: SITE + '/?tab=services' },
       { headline: 'Home Services,', highlight: 'Done Right', headline2: 'on GetHome', sub: 'Book moving, cleaning, fumigation, interior decor, security systems and solar installation.', offer: null,
         benefits: [['house', 'Movers & Cleaners'], ['shield', 'Approved Providers'], ['chart', 'Decor & Security'], ['hands', 'Solar Installation']], cta: 'Book a Service',
         caption: 'Moving, cleaning, fumigation, interior decor, CCTV and security systems or solar installation? Find approved providers on GetHome Services.', link: SITE + '/?tab=services' },
     ],
     provider_signups: [
+      { headline: 'Your Skill,', highlight: 'More Jobs', headline2: 'on GetHome', sub: 'Movers, cleaners, decorators, security and solar installers are welcome.', offer: null,
+        benefits: [['chart', 'Get More Customers'], ['house', 'Show Your Work'], ['shield', 'Get Approved'], ['hands', 'Choose Your Services']], cta: 'Become a Provider',
+        caption: 'Let customers who need your service find you. Join GetHome Services, show photos of your work and grow your business.', link: SITE + '/?tab=services&join=provider' },
       { headline: 'Service Providers,', highlight: 'Join', headline2: 'GetHome Services', sub: 'Get more customers for moving, cleaning, fumigation, interior decor, security systems and solar.', offer: null,
         benefits: [['chart', 'Get More Customers'], ['house', 'Show Your Work Photos'], ['shield', 'Get Approved'], ['hands', 'Choose Your Services']], cta: 'Become a Provider',
         caption: 'Run a moving, cleaning, fumigation, interior decor, security or solar business? Join GetHome Services: offer one or more services, show photos of your work and reach customers looking for you.', link: SITE + '/?tab=services&join=provider' },
@@ -89,32 +112,36 @@ module.exports = function mountDailyPosts(app, db, deps) {
   const loadCfg = async () => Object.assign({}, DEFAULTS, await getJson(KEY, {}));
   const loadBrand = async () => Object.assign({}, DEFAULT_BRAND, await getJson(BRAND_KEY, {}));
 
-  // Freshen the approved copy with the AI, never letting it add numbers, links or promises. Falls back to the approved copy.
-  async function freshen(base, theme, brand) {
+  // The AI writes new words for each audience by itself; nothing needs to be typed in. It may only use the facts below,
+  // and anything with numbers, links or promises is rejected, falling back to the approved copy.
+  async function freshen(base, theme, brand, avoid) {
     if (!process.env.ANTHROPIC_API_KEY) return base;
     try {
       const Anthropic = require('@anthropic-ai/sdk');
       const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
       const notes = (brand.examples || []).map((e) => e.note).filter(Boolean).slice(0, 5);
       const r = await client.messages.create({
-        model: 'claude-haiku-4-5', max_tokens: 700,
-        system: 'You write short social media poster copy for GetHome Realestate Ltd, a Nigerian property marketplace. Friendly Nigerian English. Use ONLY the facts in the base copy. Never add numbers, prices, statistics, guarantees, testimonials or new offers. No links, no hashtags, no emojis. Keep every field about the same length as the base. Return ONLY a JSON object with the same keys: headline, highlight, headline2, sub, caption.',
-        messages: [{ role: 'user', content: JSON.stringify({ theme, base: { headline: base.headline, highlight: base.highlight, headline2: base.headline2, sub: base.sub, caption: base.caption }, style_notes_from_admin_examples: notes.length ? notes : undefined, instruction: 'Rewrite with a fresh angle; keep headline under 22 characters, highlight under 20, headline2 under 22, sub under 95, caption under 280.' }) }],
+        model: 'claude-haiku-4-5', max_tokens: 800,
+        system: 'You are the copywriter for GetHome Realestate Ltd, a Nigerian property marketplace. Write original, scroll-stopping social media poster copy in friendly Nigerian English that makes the target audience want to act now. Lead with their real problem or ambition. Use ONLY the facts given. Never add numbers, prices, statistics, guarantees, testimonials or new offers. No links, no hashtags, no emojis. Return ONLY a JSON object with the keys: headline, highlight, headline2, sub, benefits (array of four short labels), cta, caption. headline + highlight + headline2 read as one sentence.',
+        messages: [{ role: 'user', content: JSON.stringify({ audience: AUDIENCE[theme].who, facts: AUDIENCE[theme].facts, angle: ANGLES[Math.floor(Math.random() * ANGLES.length)], example_of_the_tone: { headline: base.headline, highlight: base.highlight, headline2: base.headline2, sub: base.sub, caption: base.caption }, do_not_repeat_these_headlines: avoid && avoid.length ? avoid : undefined, style_notes_from_admin_examples: notes.length ? notes : undefined, limits_in_characters: { headline: 18, highlight: 16, headline2: 18, sub: 90, each_benefit: 20, cta: 18, caption: 280 } }) }],
       });
       const m = ((r.content && r.content[0] && r.content[0].text) || '').match(/\{[\s\S]*\}/);
       const j = m ? JSON.parse(m[0]) : null;
-      if (!j) return base;
-      const out = Object.assign({}, base), lim = { headline: 26, highlight: 24, headline2: 26, sub: 110, caption: 340 };
+      if (!j || !Array.isArray(j.benefits) || j.benefits.length !== 4) return base;
+      const bad = (v, max) => !v || v.length > max || /\d|https?:|#|₦|guarantee|risk[- ]free/i.test(v);
+      const out = Object.assign({}, base), lim = { headline: 22, highlight: 20, headline2: 22, sub: 110, cta: 22, caption: 340 };
       for (const k of Object.keys(lim)) {
         const v = String(j[k] || '').trim();
-        if (!v || v.length > lim[k]) return base;
-        if (/\d|https?:|#|₦|guarantee|100%|risk[- ]free|act now/i.test(v) && !(k === 'caption' && base.caption === v)) return base;
+        if (bad(v, lim[k])) return base;
         out[k] = v;
       }
-      // The caption must keep the offer wording that the base caption carried.
+      const words = j.benefits.map((v) => String(v || '').trim());
+      if (words.some((v) => bad(v, 24))) return base;
+      out.benefits = base.benefits.map((b, i) => [b[0], words[i]]);
+      // The caption must always carry the offer wording.
       if (base.offer && !out.caption.toLowerCase().includes(String(base.offer.big).toLowerCase())) out.caption = out.caption + ' Get ' + base.offer.big + ' ' + base.offer.small;
       return out;
-    } catch (e) { return base; }
+    } catch (e) { console.error('[daily-posts] ai', e.message); return base; }
   }
 
   async function generate(cfg, opts) {
@@ -144,18 +171,17 @@ module.exports = function mountDailyPosts(app, db, deps) {
         const base = lib[c.theme][c.vi];
         if (taken.has(c.theme + '|' + base.headline)) continue;
         const theme = c.theme;
-        const copy = await freshen(base, theme, brand);
+        const copy = await freshen(base, theme, brand, [...taken].map((t) => String(t).split('|')[1]));
         const goal = THEMES[theme].goal;
         const qs = 'utm_source=' + platform + '&utm_medium=social&utm_campaign=daily_' + theme;
         const link = base.link + (base.link.indexOf('?') === -1 ? '?' : '&') + qs;
         const body = copy.caption + '\n\n' + link + (platform === 'whatsapp' || platform === 'facebook' ? '\nWhatsApp: ' + cfg.whatsapp : '');
         const tags = platform === 'whatsapp' ? '' : social.finalTags(social.cleanTags([]), social.ruleTags({ text: copy.caption + ' ' + copy.sub, goal }), platform);
         const poster = {
-          theme, tall: TALL.includes(platform), headline: base.headline, highlight: copy.highlight, headline2: copy.headline2, sub: copy.sub,
-          offer: base.offer, benefits: base.benefits.map((b) => ({ icon: b[0], label: b[1] })), cta: base.cta, website: cfg.website, whatsapp: cfg.whatsapp,
+          v: 2, theme, tall: TALL.includes(platform), headline: copy.headline, highlight: copy.highlight, headline2: copy.headline2, sub: copy.sub,
+          offer: copy.offer, benefits: copy.benefits.map((b) => ({ icon: b[0], label: b[1] })), cta: copy.cta, website: cfg.website, whatsapp: cfg.whatsapp,
           tagline: cfg.tagline, slogan: cfg.slogan, hero: (brand.heroes || []).length ? ((start + k) % brand.heroes.length) : null,
         };
-        poster.headline = copy.headline;
         const { error } = await db.from('gx_content_items').insert([{ kind: 'social_post', platform, title: 'Daily ' + day + ': ' + THEMES[theme].label, body, hashtags: tags || null, status: 'draft', generated_by: 'ai', link_url: link, created_by: 'daily-posts', context: { daily: true, day, theme, goal, base_headline: base.headline, poster } }]);
         if (error) console.error('[daily-posts] insert', error.message); else { created++; made++; taken.add(theme + '|' + base.headline); }
       }
