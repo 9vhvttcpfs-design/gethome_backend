@@ -108,6 +108,7 @@ function card(w){
   if(pr.agency_name&&pr.name)c.appendChild(mk('div','sub',pr.name));
   c.appendChild(mk('div','sub',[pr.city,pr.state].filter(Boolean).join(', ')));
   c.appendChild(mk('div','phone',pr.phone?'+'+String(pr.phone).replace(/^\\+/,''):'No number'));
+  if(w.is_callback&&pr.next_follow_up)c.appendChild(mk('div','msg err','Call back asked for: '+new Date(pr.next_follow_up).toLocaleString()));
   if(pr.notes)c.appendChild(mk('div','sub',pr.notes));
   var row=mk('div');row.style.marginTop='8px';
   if(pr.phone){var a=mk('a','call','Call');a.href='tel:+'+String(pr.phone).replace(/\\D/g,'');a.onclick=function(){started[w.id]=new Date().toISOString();};row.appendChild(a);}

@@ -9,10 +9,20 @@ const ST = require('./serviceTargets');
 const KEY = 'autopilot', STATUS_KEY = 'autopilot_status';
 const LAGOS = 60 * 60 * 1000; // Africa/Lagos is UTC+1, no daylight saving
 const AUDIENCES = ['agency', 'agent', 'both'];
+const RETRY_DAYS = 30; // one more email this long after a sequence ends with no reply and no sign-up
 const DEFAULTS = { enabled: false, auto_send: false, start_hour: 8, end_hour: 17, emails_per_run: 20, plans: [] };
 const clip = (v, n) => { if (v == null) return null; const s = String(v).trim(); return s ? s.slice(0, n || 100) : null; };
 const lagosNow = () => new Date(Date.now() + LAGOS);
 const lagosDay = () => lagosNow().toISOString().slice(0, 10);
+
+function retryCopy(audience) {
+  const svc = ST.SERVICES[audience];
+  const what = svc ? 'joining GetHome Services as a ' + svc.label.toLowerCase() + ' provider' : 'listing your properties on GetHome';
+  return {
+    subject: 'One more note from GetHome, {{business_name}}',
+    body: 'Hello {{contact_name}},\n\nI wrote to you some weeks ago about ' + what + '. In case the timing was not right then, here is the link again: {{link}}\n\nThis is my last note on this. If it is not relevant, reply or use the unsubscribe link below.\n\nKind regards,\n{{sender_name}}',
+  };
+}
 
 function copyFor(audience) {
   const svc = ST.SERVICES[audience];
@@ -65,12 +75,13 @@ module.exports = function mountAutopilot(app, db, deps) {
   }
   const planLabel = (p) => (ST.SERVICES[p.audience] ? ST.SERVICES[p.audience].label : p.audience === 'both' ? 'Agents and agencies' : p.audience === 'agent' ? 'Individual agents' : 'Agencies') + ' in ' + (p.city ? p.city + ', ' : '') + p.state;
 
-  function stepsFor(plan, inviteId, followId, checkId) {
+  function stepsFor(plan, inviteId, followId, checkId, retryId) {
     const n = plan.followups === undefined ? 1 : plan.followups, d = plan.followup_days || 4;
     const steps = [{ step: 1, channel: 'email', template_id: inviteId, delay_days: 0 }];
     for (let i = 0; i < n; i++) steps.push({ step: i + 2, channel: 'email', template_id: followId, delay_days: d });
     // One last check-in after a quiet spell, only if they still have not signed up (replies, opt-outs and sign-ups stop the sequence).
     if (plan.recheck_days > 0 && checkId) steps.push({ step: steps.length + 1, channel: 'email', template_id: checkId, delay_days: plan.recheck_days });
+    if (retryId) steps.push({ step: steps.length + 1, channel: 'email', template_id: retryId, delay_days: RETRY_DAYS });
     return steps;
   }
   // Keep the sequence in step with the plan's follow-up settings (they can be changed at any time).
@@ -86,11 +97,25 @@ module.exports = function mountAutopilot(app, db, deps) {
     let followId = find(/^Autopilot follow-up/), checkId = find(/^Autopilot check-in/);
     if (!followId && (plan.followups === undefined ? 1 : plan.followups) > 0) followId = await create('Autopilot follow-up: ' + t.key, t.s2, t.b2);
     if (!checkId && plan.recheck_days > 0) checkId = await create('Autopilot check-in: ' + t.key, t.s3, t.b3);
-    const want = stepsFor(plan, first, followId, checkId);
+    let retryId = find(/^Autopilot retry/);
+    if (!retryId) { const r = retryCopy(plan.audience); retryId = await create('Autopilot retry: ' + t.key, r.subject, r.body); }
+    const want = stepsFor(plan, first, followId, checkId, retryId);
     if (JSON.stringify(want) !== JSON.stringify(seq.steps)) await db.from('gx_sequences').update({ steps: want, max_attempts: want.length }).eq('id', seq.id);
     // The sender never goes past the max_email_attempts setting (default 2), so raise it to fit this sequence.
     const { data: cap } = await db.from('gx_settings').select('value').eq('key', 'max_email_attempts').maybeSingle();
     if ((Number(cap && cap.value) || 2) < want.length) await setJson('max_email_attempts', want.length, 'autopilot');
+    if (retryId) await reviveQuiet(camp, want[want.length - 1]);
+  }
+
+  // Sequences that finished before the 30-day retry existed (or ended one step short of it) are picked up again once.
+  async function reviveQuiet(camp, retry) {
+    const { data: done } = await db.from('gx_sequence_enrollments').select('id').eq('campaign_id', camp.id).eq('status', 'completed').lt('current_step', retry.step).limit(100);
+    for (const en of done || []) {
+      const { data: sent } = await db.from('gx_messages').select('sent_at, template_id').eq('enrollment_id', en.id).not('sent_at', 'is', null).order('sent_at', { ascending: false }).limit(10);
+      if (!sent || !sent.length || sent.some((m) => m.template_id === retry.template_id)) continue;
+      const due = Math.max(Date.now(), new Date(sent[0].sent_at).getTime() + retry.delay_days * 86400000);
+      await db.from('gx_sequence_enrollments').update({ status: 'active', current_step: retry.step, next_send_at: new Date(due).toISOString() }).eq('id', en.id);
+    }
   }
 
   // Each plan gets its own templates, sequence (invite + one follow-up after 4 days) and campaign, created once.
@@ -108,7 +133,9 @@ module.exports = function mountAutopilot(app, db, deps) {
     const a = await mk('Autopilot invite: ' + t.key, t.s1, t.b1);
     const b = await mk('Autopilot follow-up: ' + t.key, t.s2, t.b2);
     const c = plan.recheck_days > 0 ? await mk('Autopilot check-in: ' + t.key, t.s3, t.b3) : null;
-    const steps = stepsFor(plan, a.id, b.id, c && c.id);
+    const rc = retryCopy(plan.audience);
+    const d = await mk('Autopilot retry: ' + t.key, rc.subject, rc.body);
+    const steps = stepsFor(plan, a.id, b.id, c && c.id, d.id);
     const { data: seq, error: e2 } = await db.from('gx_sequences').insert([{ name: 'Autopilot: ' + t.key, steps, max_attempts: steps.length, created_by: 'autopilot' }]).select().single();
     if (e2) throw new Error('sequence: ' + e2.message);
     const row = { name: 'Autopilot: ' + planLabel(plan), channel: 'email', target_type: ST.SERVICES[plan.audience] ? 'agency' : plan.audience, state: plan.state, city: plan.city, sequence_id: seq.id, daily_send_limit: 100, approval_required: !cfg.auto_send, status: 'active', started_at: new Date().toISOString(), created_by: 'autopilot' };

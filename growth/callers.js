@@ -9,6 +9,7 @@ const bcrypt = require('bcryptjs');
 const createAuth = require('../middleware/auth');
 const { limiter } = require('../middleware/security');
 const portalHtml = require('./callerPortal');
+const { stopForProspect } = require('./outreachCore');
 
 const OUTCOMES = ['answered_interested', 'answered_not_interested', 'callback', 'no_answer', 'busy', 'voicemail', 'wrong_number', 'do_not_call'];
 const STAGE_ORDER = ['new', 'qualified', 'permission_obtained', 'campaign_ready', 'contacted', 'interested', 'applied', 'approved', 'subscribed', 'lost'];
@@ -179,7 +180,7 @@ module.exports = function mountCallers(app, db) {
       try { await topup(req.caller.id); } catch (e) { console.error('topup on load:', e.message); }
       const today = lagosDate();
       const { data: waiting, error } = await db.from('gx_call_assignments')
-        .select('id, assigned_date, prospect:gx_prospects(name, agency_name, phone, city, state, notes, category, type)')
+        .select('*, prospect:gx_prospects(name, agency_name, phone, city, state, notes, category, type, next_follow_up)')
         .eq('caller_id', req.caller.id).eq('status', 'pending').order('assigned_at', { ascending: true }).limit(500);
       if (error) throw error;
       const { count: done } = await db.from('gx_call_assignments').select('id', { count: 'exact', head: true }).eq('caller_id', req.caller.id).eq('completed_date', today);
@@ -248,8 +249,10 @@ module.exports = function mountCallers(app, db) {
             else if (answered && idx < STAGE_ORDER.indexOf('contacted')) upd.stage = 'contacted';
           }
           if (b.outcome === 'callback') upd.next_follow_up = callbackAt;
+          if (b.outcome === 'answered_not_interested' && !['applied', 'approved', 'subscribed'].includes(p.stage)) { upd.stage = 'lost'; upd.lost_reason = 'not interested (call)'; }
           if (b.outcome === 'do_not_call') upd.do_not_contact = true;
           await db.from('gx_prospects').update(upd).eq('id', a.prospect_id);
+          if (b.outcome === 'answered_not_interested' || b.outcome === 'do_not_call') await stopForProspect(db, a.prospect_id, 'reply');
           await db.from('gx_prospect_activity').insert([{ prospect_id: a.prospect_id, activity: 'contacted', actor: 'caller:' + req.caller.id, payload: { channel: 'phone', outcome: b.outcome, notes, duration_seconds: dur, recorded: !!path } }]);
         }
       } catch (e) { console.error('prospect update after call:', e.message); }
