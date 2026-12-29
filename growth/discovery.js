@@ -290,6 +290,9 @@ async function ingestCandidate(db, cand, ctx) {
     const pid = dups[0].prospect_id;
     await recordSource(pid);
     for (const c of contacts) { const { error } = await db.from('gx_prospect_contacts').insert([Object.assign({}, c, { prospect_id: pid })]); if (error && error.code !== '23505') console.error('ingest enrich:', error.message); }
+    // A number found on a repeat search goes onto the prospect too, so it reaches the cold callers.
+    const tel = contacts.find((c) => c.channel !== 'email');
+    if (tel) { const { error } = await db.from('gx_prospects').update({ phone: tel.value }).eq('id', pid).is('phone', null); if (error && error.code !== '23505') console.error('ingest phone:', error.message); }
     return { status: 'duplicate', id: pid, reasons: dups[0].reasons };
   }
   const category = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'moving_company', 'cleaning_company', 'fumigation_company', 'interior_decor_company', 'security_company', 'solar_company', 'other'].includes(cand.category) ? cand.category : null;

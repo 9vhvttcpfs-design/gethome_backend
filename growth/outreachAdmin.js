@@ -107,6 +107,38 @@ module.exports = function mountOutreachAdmin(app, db) {
     } catch (e) { fail(res, e, 'list'); }
   });
 
+  // ---- Optional owner: which SA or GHA follows a prospect up. Calling and emailing work without one. ----
+  router.get('/outreach/owners', auth.requireRole('admin'), async (req, res) => {
+    try {
+      const owners = [];
+      for (const [type, table, codeCol] of [['GHA', 'gha_agents', 'gha_code'], ['SA', 'service_agents', 'sa_code']]) {
+        const rows = await fetchAll(() => db.from(table).select('*').order('id'));
+        rows.filter((r) => !['suspended', 'rejected', 'deactivated', 'inactive'].includes(r.status)).forEach((r) => owners.push({ type, id: r.id, label: type + ': ' + (r.full_name || r.name || r.email || 'Unnamed') + (r[codeCol] ? ' (' + r[codeCol] + ')' : '') }));
+      }
+      res.json({ owners: owners.sort((a, b) => a.label.localeCompare(b.label)) });
+    } catch (e) { fail(res, e, 'owners'); }
+  });
+  router.post('/outreach/assign', auth.requireRole('admin'), async (req, res) => {
+    try {
+      const b = req.body || {};
+      const ids = (Array.isArray(b.ids) ? b.ids : []).filter(isUuid).slice(0, 200);
+      if (!ids.length) return res.status(400).json({ error: 'Choose at least one prospect' });
+      const clear = !b.owner_id;
+      if (!clear) {
+        if (!isUuid(b.owner_id) || !['SA', 'GHA'].includes(b.owner_type)) return res.status(400).json({ error: 'Invalid owner' });
+        const { data: who } = await db.from(b.owner_type === 'GHA' ? 'gha_agents' : 'service_agents').select('id').eq('id', b.owner_id).maybeSingle();
+        if (!who) return res.status(404).json({ error: 'That SA or GHA was not found' });
+      }
+      const upd = { owner_type: clear ? null : b.owner_type, owner_id: clear ? null : b.owner_id };
+      let q = db.from('gx_prospects').update(upd).in('id', ids);
+      if (b.only_unassigned === true) q = q.is('owner_id', null);
+      const { data, error } = await q.select('id');
+      if (error) throw error;
+      for (const r of data || []) await activity(r.id, 'assigned', actorOf(req), upd);
+      res.json({ updated: (data || []).length });
+    } catch (e) { fail(res, e, 'assign'); }
+  });
+
   // ---- Prospects: detail ----
   router.get('/outreach/prospects/:id', read, async (req, res) => {
     try {

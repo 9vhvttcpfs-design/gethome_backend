@@ -7564,6 +7564,32 @@ function loadProspects(){
   var st=mk('input');st.placeholder='e.g. Lagos';st.onchange=function(){f.state=st.value;page=0;fetchPage();};fld('State',st);
   var q=mk('input');q.placeholder='Name, email or phone';q.onchange=function(){f.q=q.value;page=0;fetchPage();};fld('Search',q);
   var top=mk('div','ap-bar');var count=mk('strong'),csv=mk('button','sec','Download CSV'),fp=mk('button',null,'Find missing phone numbers'),msg=mk('span','msg');top.appendChild(count);top.appendChild(fp);top.appendChild(csv);top.appendChild(msg);list.appendChild(top);
+  // Assigning an SA or GHA is optional: unassigned prospects are still called and emailed.
+  var owners=[],shown=[];
+  var abar=mk('div','ap-bar'),allSel=mk('select'),allBtn=mk('button','sec','Assign unassigned on this page'),amsg=mk('span','msg');
+  abar.appendChild(mk('span',null,'Assign to (optional)'));abar.appendChild(allSel);abar.appendChild(allBtn);abar.appendChild(amsg);list.appendChild(abar);
+  function ownerOptions(s,first){s.textContent='';var o=mk('option',null,first);o.value='';s.appendChild(o);owners.forEach(function(w){var op=mk('option',null,w.label);op.value=w.type+'|'+w.id;s.appendChild(op);});}
+  function assign(ids,value,onlyFree){var v=value?value.split('|'):[];return api('/api/growth/outreach/assign','POST',{ids:ids,owner_type:v[0]||null,owner_id:v[1]||null,only_unassigned:onlyFree});}
+  allBtn.onclick=function(){
+    var ids=shown.filter(function(p){return !p.owner_id;}).map(function(p){return p.id;});
+    if(!allSel.value){amsg.className='msg err';amsg.textContent='Choose an SA or GHA first.';return;}
+    if(!ids.length){amsg.className='msg';amsg.textContent='No unassigned prospects on this page.';return;}
+    if(!confirm('Assign '+ids.length+' unassigned prospect(s) to '+allSel.options[allSel.selectedIndex].text+'?'))return;
+    allBtn.disabled=true;assign(ids,allSel.value,true).then(function(r){amsg.className='msg ok';amsg.textContent=r.updated+' assigned.';fetchPage();}).catch(function(e){amsg.className='msg err';amsg.textContent=e.message;}).then(function(){allBtn.disabled=false;});
+  };
+  function ownerColumn(){
+    var rows=box.querySelectorAll('tr');if(!rows.length||!shown.length)return;
+    var th=mk('th',null,'Assigned to');th.style.cssText='text-align:left;padding:6px;border-bottom:2px solid #ddd;white-space:nowrap';rows[0].appendChild(th);
+    shown.forEach(function(p,i){
+      var td=mk('td');td.style.cssText='padding:6px;border-bottom:1px solid #eee';var s=mk('select');s.style.marginBottom='0';ownerOptions(s,'Unassigned');
+      var now=p.owner_id?p.owner_type+'|'+p.owner_id:'';
+      if(now&&!owners.some(function(w){return w.type+'|'+w.id===now;})){var op=mk('option',null,p.owner_type+' (not in list)');op.value=now;s.appendChild(op);}
+      s.value=now;
+      s.onchange=function(){s.disabled=true;assign([p.id],s.value,false).then(function(){var v=s.value.split('|');p.owner_type=v[0]||null;p.owner_id=v[1]||null;now=s.value;amsg.className='msg ok';amsg.textContent='Saved.';}).catch(function(e){s.value=now;amsg.className='msg err';amsg.textContent=e.message;}).then(function(){s.disabled=false;});};
+      td.appendChild(s);rows[i+1].appendChild(td);
+    });
+  }
+  var ownersReady=api('/api/growth/outreach/owners','GET').then(function(r){owners=r.owners;ownerOptions(allSel,'Choose SA or GHA');}).catch(function(){abar.style.display='none';});
   var box=mk('div');list.appendChild(box);
   var nav=mk('div','ap-bar');var prev=mk('button','sec','Previous'),next=mk('button','sec','Next'),pg=mk('span','msg');nav.appendChild(prev);nav.appendChild(next);nav.appendChild(pg);list.appendChild(nav);
   function qs(){var p=[];['stage','category','state','q'].forEach(function(k){if(f[k])p.push(k+'='+encodeURIComponent(f[k]));});if(f.has)p.push('has='+f.has);return p.join('&');}
@@ -7585,6 +7611,7 @@ function loadProspects(){
         ['Stage',function(p){return String(p.stage||'').replace(/_/g,' ');}],
         ['Found',function(p){return p.discovered_at?new Date(p.discovered_at).toLocaleDateString():'';}]
       ]));
+      shown=r.prospects;var table=box.firstChild;ownersReady.then(function(){if(owners.length&&box.firstChild===table)ownerColumn();});
       prev.disabled=page===0;next.disabled=(page+1)*SIZE>=r.total;
       pg.textContent=r.total?'Showing '+(page*SIZE+1)+' to '+Math.min((page+1)*SIZE,r.total)+' of '+r.total.toLocaleString():'';
     }).catch(function(e){box.textContent=e.message;});
