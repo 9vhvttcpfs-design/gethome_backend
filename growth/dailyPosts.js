@@ -120,23 +120,26 @@ module.exports = function mountDailyPosts(app, db, deps) {
       const Anthropic = require('@anthropic-ai/sdk');
       const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
       const notes = (brand.examples || []).map((e) => e.note).filter(Boolean).slice(0, 5);
+      // The offer has digits, which the checks below reject, so the AI is never shown it; it is added back afterwards.
+      const tone = base.offer ? base.caption.split(/\s*Register (?:today )?and get /)[0] : base.caption;
       const r = await client.messages.create({
         model: 'claude-haiku-4-5', max_tokens: 800,
         system: 'You are the copywriter for GetHome Realestate Ltd, a Nigerian property marketplace. Write original, scroll-stopping social media poster copy in friendly Nigerian English that makes the target audience want to act now. Lead with their real problem or ambition. Use ONLY the facts given. Never add numbers, prices, statistics, guarantees, testimonials or new offers. No links, no hashtags, no emojis. Return ONLY a JSON object with the keys: headline, highlight, headline2, sub, benefits (array of four short labels), cta, caption. headline + highlight + headline2 read as one sentence.',
-        messages: [{ role: 'user', content: JSON.stringify({ audience: AUDIENCE[theme].who, facts: AUDIENCE[theme].facts, angle: ANGLES[Math.floor(Math.random() * ANGLES.length)], example_of_the_tone: { headline: base.headline, highlight: base.highlight, headline2: base.headline2, sub: base.sub, caption: base.caption }, do_not_repeat_these_headlines: avoid && avoid.length ? avoid : undefined, style_notes_from_admin_examples: notes.length ? notes : undefined, limits_in_characters: { headline: 18, highlight: 16, headline2: 18, sub: 90, each_benefit: 20, cta: 18, caption: 280 } }) }],
+        messages: [{ role: 'user', content: JSON.stringify({ audience: AUDIENCE[theme].who, facts: AUDIENCE[theme].facts, angle: ANGLES[Math.floor(Math.random() * ANGLES.length)], example_of_the_tone: { headline: base.headline, highlight: base.highlight, headline2: base.headline2, sub: base.sub, caption: tone }, do_not_repeat_these_headlines: avoid && avoid.length ? avoid : undefined, style_notes_from_admin_examples: notes.length ? notes : undefined, limits_in_characters: { headline: 18, highlight: 16, headline2: 18, sub: 90, each_benefit: 20, cta: 18, caption: 280 } }) }],
       });
       const m = ((r.content && r.content[0] && r.content[0].text) || '').match(/\{[\s\S]*\}/);
       const j = m ? JSON.parse(m[0]) : null;
-      if (!j || !Array.isArray(j.benefits) || j.benefits.length !== 4) return base;
+      const reject = (why) => { console.error('[daily-posts] ai words not used (' + theme + '): ' + why); return base; };
+      if (!j || !Array.isArray(j.benefits) || j.benefits.length !== 4) return reject('reply was not in the expected shape');
       const bad = (v, max) => !v || v.length > max || /\d|https?:|#|₦|guarantee|risk[- ]free/i.test(v);
       const out = Object.assign({}, base), lim = { headline: 22, highlight: 20, headline2: 22, sub: 110, cta: 22, caption: 340 };
       for (const k of Object.keys(lim)) {
         const v = String(j[k] || '').trim();
-        if (bad(v, lim[k])) return base;
+        if (bad(v, lim[k])) return reject(k + ' failed the checks');
         out[k] = v;
       }
       const words = j.benefits.map((v) => String(v || '').trim());
-      if (words.some((v) => bad(v, 24))) return base;
+      if (words.some((v) => bad(v, 24))) return reject('a benefit failed the checks');
       out.benefits = base.benefits.map((b, i) => [b[0], words[i]]);
       // The caption must always carry the offer wording.
       if (base.offer && !out.caption.toLowerCase().includes(String(base.offer.big).toLowerCase())) out.caption = out.caption + ' Get ' + base.offer.big + ' ' + base.offer.small;
