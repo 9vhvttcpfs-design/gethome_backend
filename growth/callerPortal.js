@@ -99,7 +99,7 @@ function render(){
   if(!d.waiting.length){list.appendChild(mk('div','card sub',p.completed?'You have finished today. Well done.':'No numbers waiting right now. Check again shortly - the admin may need to add more prospects.'));return;}
   d.waiting.forEach(function(w){list.appendChild(card(w));});
 }
-var KINDS={independent_agent:['Real estate agent','agent'],established_agency:['Real estate agency','agent'],commercial_agent:['Commercial agent','agent'],residential_agent:['Residential agent','agent'],property_consultant:['Property consultant','agent'],moving_company:['Moving company / movers','mover'],cleaning_company:['Cleaning company','cleaner'],fumigation_company:['Fumigation company','fumigator'],interior_decor_company:['Interior decor company','cleaner'],security_company:['Security installer','mover'],solar_company:['Solar installer','fumigator'],other:['Other business','']};
+var KINDS={independent_agent:['Real estate agent','agent'],established_agency:['Real estate agency','agent'],commercial_agent:['Commercial agent','agent'],residential_agent:['Residential agent','agent'],property_consultant:['Property consultant','agent'],moving_company:['Moving company / movers','mover'],cleaning_company:['Cleaning company','cleaner'],fumigation_company:['Fumigation company','fumigator'],interior_decor_company:['Interior decor company','cleaner'],security_company:['Security installer','mover'],solar_company:['Solar installer','fumigator'],shortlet_host:['Shortlet host','agent'],other:['Other business','']};
 function card(w){
   var pr=w.prospect||{},c=mk('div','card');
   var k=KINDS[pr.category]||(pr.type==='agent'?['Real estate agent','agent']:pr.type==='agency'?['Real estate agency','agent']:null);

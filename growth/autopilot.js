@@ -9,6 +9,8 @@ const ST = require('./serviceTargets');
 const KEY = 'autopilot', STATUS_KEY = 'autopilot_status';
 const LAGOS = 60 * 60 * 1000; // Africa/Lagos is UTC+1, no daylight saving
 const AUDIENCES = ['agency', 'agent', 'both'];
+// Who an agents/agencies plan may email (prospects with no type are included).
+const AGENT_CATEGORIES = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant'];
 const RETRY_DAYS = 30; // one more email this long after a sequence ends with no reply and no sign-up
 const DEFAULTS = { enabled: false, auto_send: false, start_hour: 8, end_hour: 17, emails_per_run: 20, plans: [] };
 const clip = (v, n) => { if (v == null) return null; const s = String(v).trim(); return s ? s.slice(0, n || 100) : null; };
@@ -16,8 +18,8 @@ const lagosNow = () => new Date(Date.now() + LAGOS);
 const lagosDay = () => lagosNow().toISOString().slice(0, 10);
 
 function retryCopy(audience) {
-  const svc = ST.SERVICES[audience];
-  const what = svc ? 'joining GetHome Services as a ' + svc.label.toLowerCase() + ' provider' : 'listing your properties on GetHome';
+  const svc = audience === 'shortlet' ? null : ST.SERVICES[audience];
+  const what = audience === 'shortlet' ? 'listing your shortlet apartments on GetHome' : svc ? 'joining GetHome Services as a ' + svc.label.toLowerCase() + ' provider' : 'listing your properties on GetHome';
   return {
     subject: 'One more note from GetHome, {{business_name}}',
     body: 'Hello {{contact_name}},\n\nI wrote to you some weeks ago about ' + what + '. In case the timing was not right then, here is the link again: {{link}}\n\nThis is my last note on this. If it is not relevant, reply or use the unsubscribe link below.\n\nKind regards,\n{{sender_name}}',
@@ -25,6 +27,17 @@ function retryCopy(audience) {
 }
 
 function copyFor(audience) {
+  if (audience === 'shortlet') {
+    return {
+      key: audience,
+      s1: 'List your shortlet on GetHome, {{business_name}}',
+      b1: 'Hello {{contact_name}},\n\nI am writing from GetHome, a Nigerian property marketplace where people search for shortlets as well as homes to rent and buy. We are inviting {{business_name}}{{in_location}} to list your shortlet apartments with us.\n\nYou can show your apartments, reach more guests and mark a listing booked in one tap.\n\nRegister here: {{link}}\n\nIf this is not relevant to you, just reply or use the unsubscribe link below and we will not contact you again.\n\nKind regards,\n{{sender_name}}',
+      s2: 'Following up: GetHome for {{business_name}}',
+      b2: 'Hello {{contact_name}},\n\nA quick follow-up on my earlier email about listing your shortlet apartments on GetHome. You can register here: {{link}}\n\nIf you are not interested, reply or use the unsubscribe link below and we will stop.\n\nKind regards,\n{{sender_name}}',
+      s3: 'Still have apartments to fill, {{business_name}}?',
+      b3: 'Hello {{contact_name}},\n\nIt has been a little while since I first wrote about listing your shortlet apartments on GetHome. Registration takes a few minutes: {{link}}\n\nIf this is not relevant, reply or use the unsubscribe link below and we will stop.\n\nKind regards,\n{{sender_name}}',
+    };
+  }
   const svc = ST.SERVICES[audience];
   if (svc) {
     const what = svc.label.toLowerCase();
@@ -118,6 +131,23 @@ module.exports = function mountAutopilot(app, db, deps) {
     }
   }
 
+  // Earlier runs of agent plans also picked up movers, cleaners and other trades: stop what is still due to them.
+  async function dropNonAgents(camp) {
+    const { data: active } = await db.from('gx_sequence_enrollments').select('id, prospect_id').eq('campaign_id', camp.id).eq('status', 'active').limit(1000);
+    let n = 0;
+    for (let i = 0; i < (active || []).length; i += 100) {
+      const part = active.slice(i, i + 100);
+      const { data: ps } = await db.from('gx_prospects').select('id, category').in('id', part.map((e) => e.prospect_id));
+      const wrong = new Set((ps || []).filter((p) => p.category && !AGENT_CATEGORIES.includes(p.category)).map((p) => p.id));
+      for (const en of part.filter((e) => wrong.has(e.prospect_id))) {
+        await db.from('gx_sequence_enrollments').update({ status: 'stopped', stop_reason: 'admin', next_send_at: null }).eq('id', en.id);
+        await db.from('gx_messages').update({ status: 'cancelled', last_error: 'not an agent' }).eq('enrollment_id', en.id).in('status', ['draft', 'pending_approval', 'approved', 'queued']);
+        n++;
+      }
+    }
+    return n;
+  }
+
   // Each plan gets its own templates, sequence (invite + one follow-up after 4 days) and campaign, created once.
   async function ensureCampaign(plan, cfg) {
     if (plan.campaign_id) {
@@ -192,9 +222,10 @@ module.exports = function mountAutopilot(app, db, deps) {
           if (camp.approval_required !== !cfg.auto_send) { await db.from('gx_recruit_campaigns').update({ approval_required: !cfg.auto_send }).eq('id', camp.id); camp.approval_required = !cfg.auto_send; }
           camps.push(camp);
           await syncSequence(plan, camp);
+          if (!ST.SERVICES[plan.audience]) { const n = await dropNonAgents(camp); if (n) log.push(planLabel(plan) + ': stopped emails to ' + n + ' businesses that are not agents'); }
           await discoverFor(plan, log, totals);
           const svc = ST.SERVICES[plan.audience];
-          const r = await messaging.enrollCore(camp, { state: plan.state, category: svc ? svc.category : undefined, limit: 50 }, 'autopilot');
+          const r = await messaging.enrollCore(camp, { state: plan.state, category: svc ? svc.category : undefined, categories: svc ? undefined : AGENT_CATEGORIES, fresh_only: true, limit: 50 }, 'autopilot');
           if (r.code === 200) { totals.enrolled += r.body.enrolled; if (r.body.enrolled) log.push(planLabel(plan) + ': ' + r.body.enrolled + ' prospects queued for email'); }
         } catch (e) { log.push(planLabel(plan) + ': ' + e.message); }
       }

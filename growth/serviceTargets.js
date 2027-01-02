@@ -20,7 +20,11 @@ const SERVICES = {
   solar: { category: 'solar_company', label: 'solar and inverter installation companies', noun: 'solar installers',
     focus: ['solar panel and inverter installation companies', 'renewable energy and power backup companies', 'electrical contractors that install solar systems and batteries'],
     osmTags: [], nameRe: 'solar|inverter|renewable|power systems' },
+  // Not a GetHome Services trade: shortlet hosts register as agents and list apartments, hence listsProperty.
+  shortlet: { category: 'shortlet_host', listsProperty: true, label: 'shortlet and serviced apartment businesses', noun: 'shortlet apartments',
+    focus: ['shortlet apartment hosts and companies', 'serviced apartment operators', 'short stay and holiday apartment managers'],
+    osmTags: [['tourism', 'apartment']], nameRe: 'short.?let|short.?stay|serviced apartment' },
 };
 const SERVICE_KEYS = Object.keys(SERVICES);
-const CATEGORY_LABELS = { moving_company: 'Moving company', cleaning_company: 'Cleaning company', fumigation_company: 'Fumigation company', interior_decor_company: 'Interior decor company', security_company: 'Security installer', solar_company: 'Solar installer' };
+const CATEGORY_LABELS = { moving_company: 'Moving company', cleaning_company: 'Cleaning company', fumigation_company: 'Fumigation company', interior_decor_company: 'Interior decor company', security_company: 'Security installer', solar_company: 'Solar installer', shortlet_host: 'Shortlet host' };
 module.exports = { SERVICES, SERVICE_KEYS, CATEGORY_LABELS };

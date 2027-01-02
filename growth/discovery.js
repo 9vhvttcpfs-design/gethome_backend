@@ -295,7 +295,7 @@ async function ingestCandidate(db, cand, ctx) {
     if (tel) { const { error } = await db.from('gx_prospects').update({ phone: tel.value }).eq('id', pid).is('phone', null); if (error && error.code !== '23505') console.error('ingest phone:', error.message); }
     return { status: 'duplicate', id: pid, reasons: dups[0].reasons };
   }
-  const category = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'moving_company', 'cleaning_company', 'fumigation_company', 'interior_decor_company', 'security_company', 'solar_company', 'other'].includes(cand.category) ? cand.category : null;
+  const category = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant', 'moving_company', 'cleaning_company', 'fumigation_company', 'interior_decor_company', 'security_company', 'solar_company', 'shortlet_host', 'other'].includes(cand.category) ? cand.category : null;
   const row = {
     name, contact_person: clip(cand.contact_person, 120), category, type: category === 'independent_agent' ? 'agent' : 'agency',
     state: clip(cand.state, 60), city: clip(cand.city, 60), website, website_domain: domain, source_url: sourceUrl, name_key: key,

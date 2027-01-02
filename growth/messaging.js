@@ -16,11 +16,13 @@ const P = require('./places');
 const { signToken } = require('./optout');
 
 const SITE = 'https://trygethome.online';
-const SERVICE_CATS = new Set(Object.values(require('./serviceTargets').SERVICES).map((x) => x.category));
+const SERVICE_CATS = new Set(Object.values(require('./serviceTargets').SERVICES).filter((x) => !x.listsProperty).map((x) => x.category));
 const CAMPAIGN_STATUS = ['draft', 'active', 'paused', 'stopped', 'completed'];
 const PROSPECT_TYPES = ['independent_agent', 'established_agency', 'commercial_agent', 'residential_agent', 'property_consultant'];
 const clip = (v, n) => { if (v == null) return null; const s = String(v).trim(); return s ? s.slice(0, n || 200) : null; };
 const isUuid = (s) => typeof s === 'string' && /^[0-9a-f-]{36}$/i.test(s);
+// Why a prospect must not get a first (cold) invitation: already emailed, or already further along than that.
+const approached = (p) => (p.last_contacted_at || p.contacted_at || p.email_attempts > 0 ? 'already_contacted' : ['interested', 'applied', 'approved', 'subscribed', 'lost'].includes(p.stage) ? 'stage_' + p.stage : null);
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'outreach';
 const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -184,6 +186,8 @@ module.exports = function mountMessaging(app, db, deps) {
         let q = db.from('gx_prospects').select('*').eq('do_not_contact', false).order('last_contacted_at', { ascending: true, nullsFirst: true }).limit(1000);
         if (clip(b.state, 60)) q = q.or(P.stateFilter(b.state));
         if (clip(b.category, 40)) q = q.eq('category', String(b.category));
+        if (Array.isArray(b.categories)) q = q.or('category.is.null,category.in.(' + b.categories.join(',') + ')');
+        if (b.fresh_only) q = q.is('last_contacted_at', null);
         const { data } = await q; prospects = data || [];
       }
       const settings = await C.getSettings(db);
@@ -194,6 +198,16 @@ module.exports = function mountMessaging(app, db, deps) {
       for (const p of prospects) {
         if (enrolled >= want) break;
         if (inCampaign.has(p.id)) { skipped.already_enrolled = (skipped.already_enrolled || 0) + 1; continue; }
+        if (b.fresh_only) {
+          let why = approached(p);
+          if (!why) {
+            // An invitation from another campaign may be waiting to go out.
+            const { data: other } = await db.from('gx_sequence_enrollments').select('id').eq('prospect_id', p.id).eq('status', 'active').limit(1);
+            const { data: waiting } = await db.from('gx_messages').select('id').eq('prospect_id', p.id).in('status', Core.PENDING).limit(1);
+            if ((other && other.length) || (waiting && waiting.length)) why = 'in_another_campaign';
+          }
+          if (why) { skipped[why] = (skipped[why] || 0) + 1; continue; }
+        }
         const { data: contacts } = await db.from('gx_prospect_contacts').select('*').eq('prospect_id', p.id);
         const pool = (contacts || []).filter((x) => (channel === 'email' ? x.channel === 'email' : x.channel !== 'email')).sort((a, b2) => (b2.is_primary ? 1 : 0) - (a.is_primary ? 1 : 0));
         // Older prospects hold their number only on the prospect row.
@@ -239,6 +253,7 @@ module.exports = function mountMessaging(app, db, deps) {
       const { data: p } = await db.from('gx_prospects').select('*').eq('id', en.prospect_id).maybeSingle();
       const { data: ct } = en.contact_id ? await db.from('gx_prospect_contacts').select('*').eq('id', en.contact_id).maybeSingle() : { data: null };
       if (!step || !p) { await db.from('gx_sequence_enrollments').update({ status: 'stopped', stop_reason: 'admin' }).eq('id', en.id); stopped++; continue; }
+      if (c.created_by === 'autopilot' && en.current_step === 1 && approached(p)) { await db.from('gx_sequence_enrollments').update({ status: 'stopped', stop_reason: 'admin', next_send_at: null }).eq('id', en.id); stopped++; continue; }
       const gate = await C.evaluateSend(db, p, ct, step.channel, settings, { followUp: en.current_step > 1 });
       if (!gate.ok) { await Core.stopForProspect(db, p.id, Core.STOP_REASON[gate.reason] || 'admin'); stopped++; continue; }
       const { data: tpl } = await db.from('gx_message_templates').select('*').eq('id', step.template_id).maybeSingle();
@@ -379,6 +394,12 @@ module.exports = function mountMessaging(app, db, deps) {
       if (c && c.daily_send_limit && (perCampaign[c.id] || 0) >= c.daily_send_limit) { out.deferred++; continue; }
       const { data: p } = await db.from('gx_prospects').select('*').eq('id', m.prospect_id).maybeSingle();
       const { data: ct } = m.contact_id ? await db.from('gx_prospect_contacts').select('*').eq('id', m.contact_id).maybeSingle() : { data: null };
+      // An autopilot invitation queued before they were emailed some other way is dropped, not sent twice.
+      if (c && c.created_by === 'autopilot' && m.enrollment_id && m.step === 1 && p && approached(p)) {
+        await db.from('gx_messages').update({ status: 'cancelled', last_error: 'not sent: ' + approached(p) }).eq('id', m.id);
+        await db.from('gx_sequence_enrollments').update({ status: 'stopped', stop_reason: 'admin', next_send_at: null }).eq('id', m.enrollment_id);
+        out.blocked++; continue;
+      }
       const gate = p ? await C.evaluateSend(db, p, ct, 'email', settings, { followUp: !!m.enrollment_id && m.step > 1 }) : { ok: false, reason: 'no_contact' };
       if (!gate.ok) { // permission changed since approval
         await db.from('gx_messages').update({ status: 'cancelled', last_error: 'blocked at send time: ' + gate.reason }).eq('id', m.id);

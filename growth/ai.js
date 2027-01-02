@@ -5,7 +5,7 @@
 // (falling back to the plain template) if it adds numbers, links, guarantees or anything not in the facts.
 'use strict';
 
-const CATEGORY_LABEL = { independent_agent: 'independent real estate agent', established_agency: 'real estate agency', commercial_agent: 'commercial property agent', residential_agent: 'residential property agent', property_consultant: 'property consultant' };
+const CATEGORY_LABEL = { independent_agent: 'independent real estate agent', established_agency: 'real estate agency', commercial_agent: 'commercial property agent', residential_agent: 'residential property agent', property_consultant: 'property consultant', shortlet_host: 'shortlet apartment business' };
 const BANNED = /(guarantee|guaranteed|100%|act now|limited time|urgent|risk[- ]free|get rich|free money|earn \$|earn n|₦\s?\d)/i;
 
 // ---------- providers ----------

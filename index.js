@@ -7425,7 +7425,7 @@ function loadAutopilot(){
 function loadProspects(){
   $('listTitle').textContent='All prospects';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
   var STG=['new','qualified','permission_obtained','campaign_ready','contacted','interested','applied','approved','subscribed','lost'];
-  var CAT=[['','All types'],['independent_agent','Independent agent'],['established_agency','Agency'],['commercial_agent','Commercial agent'],['residential_agent','Residential agent'],['property_consultant','Property consultant'],['moving_company','Movers'],['cleaning_company','Cleaners'],['fumigation_company','Fumigators'],['interior_decor_company','Interior decor'],['security_company','Security installers'],['solar_company','Solar installers'],['other','Other']];
+  var CAT=[['','All types'],['independent_agent','Independent agent'],['established_agency','Agency'],['commercial_agent','Commercial agent'],['residential_agent','Residential agent'],['property_consultant','Property consultant'],['moving_company','Movers'],['cleaning_company','Cleaners'],['fumigation_company','Fumigators'],['interior_decor_company','Interior decor'],['security_company','Security installers'],['solar_company','Solar installers'],['shortlet_host','Shortlet hosts'],['other','Other']];
   var f={stage:'',category:'',state:'',q:'',has:''},page=0,SIZE=50;
   list.textContent='';
   var bar=mk('div','ap-grid');list.appendChild(bar);
