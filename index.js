@@ -125,7 +125,7 @@ const messagingApi = require('./growth/messaging')(app, adminClient);
 // Autopilot: finds prospects and emails them on a schedule. Off until switched on in Admin Tools > Autopilot.
 const autopilot = require('./growth/autopilot')(app, adminClient, { discovery: discoveryApi, messaging: messagingApi, sendAdminEmail });
 setInterval(autopilot.tick, 15 * 60 * 1000);
-// Daily social posts (one poster + caption per platform, in the GetHome style). Off until switched on in Admin Tools > Daily Posts.
+// Daily post ideas (funny video/image ideas for every category). Off until switched on in Admin Tools > Daily Posts.
 const dailyPosts = require('./growth/dailyPosts')(app, adminClient, { sendAdminEmail });
 setInterval(dailyPosts.tick, 30 * 60 * 1000);
 require('./growth/whatsapp')(app, adminClient);
@@ -7240,7 +7240,7 @@ function loadSent(){
   list.appendChild(find);list.appendChild(rows);list.appendChild(info);list.appendChild(more);
   page();
 }
-// Daily posts: one branded poster plus caption per platform every day, drawn here with the real logo. Post it, then tap Posted.
+// Daily posts: a funny video or image idea for each category every day. Film or design it, post it, then tap Posted.
 var DP_IMG={};
 function dpImage(url){
   if(!url)return Promise.resolve(null);
@@ -7248,209 +7248,82 @@ function dpImage(url){
   DP_IMG[url]=new Promise(function(res){var i=new Image();i.crossOrigin='anonymous';i.onload=function(){res(i);};i.onerror=function(){res(null);};i.src=url;});
   return DP_IMG[url];
 }
-var DP_ICON={house:'\\uD83C\\uDFE0',shield:'\\uD83D\\uDEE1\\uFE0F',chart:'\\uD83D\\uDCC8',hands:'\\uD83E\\uDD1D'};
-// Makes the white box around an uploaded logo see-through (only white touching the edges, so white inside the logo stays).
-// dark = the logo is mostly dark ink, which needs a white plate to be readable on the dark green poster.
-function dpCleanLogo(img){
-  try{
-    var w=img.width,h=img.height,k=Math.min(1,900/Math.max(w,h));w=Math.max(1,Math.round(w*k));h=Math.max(1,Math.round(h*k));
-    var c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d');x.drawImage(img,0,0,w,h);
-    var d=x.getImageData(0,0,w,h),p=d.data,seen=new Uint8Array(w*h),stack=[];
-    function push(i){if(!seen[i]){seen[i]=1;stack.push(i);}}
-    for(var a=0;a<w;a++){push(a);push((h-1)*w+a);}
-    for(var b=0;b<h;b++){push(b*w);push(b*w+w-1);}
-    while(stack.length){
-      var i=stack.pop(),o=i*4,low=Math.min(p[o],p[o+1],p[o+2]);
-      if(p[o+3]>20&&low<190)continue;
-      if(p[o+3]>20&&low<232){p[o+3]=Math.round(p[o+3]*(232-low)/42);continue;}
-      p[o+3]=0;
-      var px=i%w;if(px>0)push(i-1);if(px<w-1)push(i+1);if(i>=w)push(i-w);if(i<w*(h-1))push(i+w);
-    }
-    x.putImageData(d,0,0);
-    var l=w,t=h,r=0,bt=0,solid=0,ink=0;
-    for(var y=0;y<h;y++)for(var q=0;q<w;q++){var n=(y*w+q)*4;if(p[n+3]<40)continue;solid++;if(p[n]*0.3+p[n+1]*0.59+p[n+2]*0.11<90)ink++;if(q<l)l=q;if(q>r)r=q;if(y<t)t=y;if(y>bt)bt=y;}
-    if(!solid)return {img:img,dark:true};
-    var out=document.createElement('canvas');out.width=r-l+1;out.height=bt-t+1;out.getContext('2d').drawImage(c,l,t,out.width,out.height,0,0,out.width,out.height);
-    return {img:out,dark:ink/solid>0.3};
-  }catch(e){return {img:img,dark:true};}
+function dpIdeaText(i){
+  var lines=[i.title,'Opening: '+i.hook];
+  if(i.format==='video')(i.scenes||[]).forEach(function(s,k){lines.push('Scene '+(k+1)+': '+s);});
+  else{lines.push('Picture: '+i.visual);lines.push('Words on the picture: '+i.image_text);}
+  lines.push('Tip: '+i.tip);
+  return lines.join('\\n');
 }
-function dpPoster(spec,brand){
-  var heroUrl=(spec.hero!=null&&brand.heroes&&brand.heroes[spec.hero])||null;
-  return Promise.all([dpImage(brand.logo_url||'/gethome-pin.png'),dpImage(heroUrl)]).then(function(r){
-    var hero=r[1],W=1080,H=spec.tall?1920:1350,off=spec.tall?285:0;
-    var c=document.createElement('canvas');c.width=W;c.height=H;var x=c.getContext('2d');
-    var F='"Plus Jakarta Sans","Segoe UI",Roboto,Helvetica,Arial,sans-serif';
-    function font(w,s,it){x.font=(it?'italic ':'')+w+' '+s+'px '+F;}
-    var LIME='#4ade80',DK='#052e1a',SOFT='#d1fae5';
-    // Shrinks the text until it fits the width in the allowed number of lines, so words never run into each other.
-    function fit(text,weight,size,width,max){
-      for(;;){
-        font(weight,size);var lines=wrapLines(x,text,width,99);
-        if(size<=18||(lines.length<=max&&lines.every(function(l){return x.measureText(l).width<=width;})))return {size:size,lines:lines.slice(0,max)};
-        size-=2;
-      }
-    }
-    var bg=x.createLinearGradient(0,0,W*0.4,H);bg.addColorStop(0,'#0b4d2c');bg.addColorStop(0.55,'#073a21');bg.addColorStop(1,'#042214');x.fillStyle=bg;x.fillRect(0,0,W,H);
-    var glow=x.createRadialGradient(W*0.85,off+180,20,W*0.85,off+180,640);glow.addColorStop(0,'rgba(74,222,128,0.28)');glow.addColorStop(1,'rgba(74,222,128,0)');x.fillStyle=glow;x.fillRect(0,0,W,H);
-    x.save();x.translate(0,off);
-    // photo on the right, faded into the green on its left and bottom edges; words stay in their own column
-    if(hero){
-      var hc=document.createElement('canvas');hc.width=480;hc.height=900;var hx=hc.getContext('2d');
-      var s=Math.max(480/hero.width,900/hero.height);hx.drawImage(hero,(480-hero.width*s)/2,(900-hero.height*s)/2,hero.width*s,hero.height*s);
-      hx.globalCompositeOperation='destination-in';
-      var m=hx.createLinearGradient(0,0,480,0);m.addColorStop(0,'rgba(0,0,0,0)');m.addColorStop(0.3,'rgba(0,0,0,1)');hx.fillStyle=m;hx.fillRect(0,0,480,900);
-      var m2=hx.createLinearGradient(0,0,0,900);m2.addColorStop(0.78,'rgba(0,0,0,1)');m2.addColorStop(1,'rgba(0,0,0,0)');hx.fillStyle=m2;hx.fillRect(0,0,480,900);
-      x.drawImage(hc,600,30);
-    }else{x.fillStyle='rgba(74,222,128,0.08)';x.beginPath();x.arc(W-90,330,300,0,Math.PI*2);x.fill();}
-    var col=hero?540:940;
-    // logo (the uploaded file with its white box removed; never redrawn)
-    var L=r[0]?dpCleanLogo(r[0]):null,logo=L&&L.img;
-    if(logo&&logo.width/logo.height<1.5){
-      // a pin on its own: place the name beside it
-      var ps=150/logo.height,pw2=logo.width*ps;x.drawImage(logo,56,36,pw2,150);
-      var nx=56+pw2+18;font('900',76);x.fillStyle='#ffffff';x.fillText('Get',nx,116);x.fillStyle=LIME;x.fillText('Home',nx+x.measureText('Get').width,116);
-      font('700',20);x.fillStyle=SOFT;if('letterSpacing' in x)x.letterSpacing='6px';x.fillText('REAL ESTATE LTD',nx+4,154);if('letterSpacing' in x)x.letterSpacing='0px';
-    }else if(logo){
-      var ls=Math.min(420/logo.width,130/logo.height),lw=logo.width*ls,lh=logo.height*ls;
-      if(L.dark)roundBox(x,44,36,lw+40,lh+28,20,'#ffffff');
-      x.drawImage(logo,64,50,lw,lh);
-    }else{font('900',64);x.fillStyle='#ffffff';x.fillText('GetHome',60,110);font('600',24);x.fillStyle=SOFT;x.fillText('Upload your logo in the Brand kit',60,150);}
-    x.textBaseline='alphabetic';
-    if(spec.slogan){var sl=fit(spec.slogan,'600',30,col,1);font('600',sl.size,true);x.fillStyle=LIME;x.fillText(spec.slogan,60,228);}
-    // headline block
-    var h1=fit(spec.headline,'900',88,col,1);font('900',h1.size);x.fillStyle='#ffffff';x.fillText(spec.headline,60,336);
-    var h2=fit(spec.highlight,'900',82,col-40,1);font('900',h2.size);roundBox(x,44,368,x.measureText(spec.highlight).width+48,108,28,LIME);x.fillStyle=DK;x.fillText(spec.highlight,68,422+h2.size*0.34);
-    var h3=fit(spec.headline2,'900',88,col,1);font('900',h3.size);x.fillStyle='#ffffff';x.fillText(spec.headline2,60,572);
-    var uw=x.measureText(spec.headline2).width;x.strokeStyle=LIME;x.lineWidth=7;x.lineCap='round';x.beginPath();x.moveTo(60,594);x.quadraticCurveTo(60+uw/2,608,60+uw,590);x.stroke();
-    // sub line, then the offer card when there is one
-    var sub=spec.offer?fit(spec.sub,'500',34,col,3):fit(spec.sub,'500',44,col,5),lead=Math.round(sub.size*1.35);
-    font('500',sub.size);x.fillStyle=SOFT;sub.lines.forEach(function(l,i){x.fillText(l,60,(spec.offer?652:676)+i*lead);});
-    if(spec.offer){
-      roundBox(x,44,776,700,166,28,'#ffffff');
-      font('400',92);x.fillStyle='#000';x.fillText('\\uD83C\\uDF81',64,893);
-      var big='Get '+spec.offer.big,o1=fit(big,'900',54,530,1);font('900',o1.size);x.fillStyle=DK;x.fillText(big,190,842);
-      var o2=fit(spec.offer.small,'800',32,480,1);font('800',o2.size);roundBox(x,190,866,x.measureText(spec.offer.small).width+52,54,27,'#facc15');x.fillStyle=DK;x.fillText(spec.offer.small,216,904);
-    }
-    // four benefits
-    var bw=(W-80)/4;
-    for(var i=0;i<4;i++){var b=spec.benefits[i];if(!b)continue;var cx=40+bw*i+bw/2;
-      x.fillStyle='#ecfdf3';x.beginPath();x.arc(cx,1006,42,0,Math.PI*2);x.fill();x.strokeStyle=LIME;x.lineWidth=4;x.stroke();
-      x.textAlign='center';font('400',42);x.fillStyle='#000';x.fillText(DP_ICON[b.icon]||'\\u2714',cx,1021);
-      var bl=fit(b.label,'800',25,bw-24,2);font('800',bl.size);x.fillStyle='#ffffff';bl.lines.forEach(function(l,k){x.fillText(l,cx,1086+k*29);});x.textAlign='left';
-      if(i>0){x.strokeStyle='rgba(255,255,255,0.22)';x.lineWidth=2;x.beginPath();x.moveTo(40+bw*i,975);x.lineTo(40+bw*i,1125);x.stroke();}
-    }
-    x.restore();
-    // footer band first, then the call-to-action straddling its top edge
-    var fy=off+1210;x.fillStyle='#021a0f';x.fillRect(0,fy,W,H-fy);x.fillStyle=LIME;x.fillRect(0,fy,W,3);
-    x.textAlign='center';
-    var cta='\\u279C  '+spec.cta,ct=fit(cta,'900',40,760,1);font('900',ct.size);var cw=x.measureText(cta).width+110;
-    roundBox(x,(W-cw)/2,off+1168,cw,82,41,LIME);x.fillStyle=DK;x.fillText(cta,W/2,off+1209+ct.size*0.35);
-    var contact=spec.website+'   |   '+spec.whatsapp,cf=fit(contact,'800',36,1000,1);font('800',cf.size);x.fillStyle='#ffffff';x.fillText(contact,W/2,off+1293);
-    if(spec.tagline){var tg=fit(spec.tagline,'500',25,1000,1);font('500',tg.size,true);x.fillStyle='#a7f3d0';x.fillText(spec.tagline,W/2,off+1330);}
-    x.textAlign='left';
-    return c;
-  });
-}
-function dpBlob(c){return new Promise(function(res,rej){try{c.toBlob(function(b){b?res(b):rej(new Error('Could not make the image'));},'image/jpeg',0.92);}catch(e){rej(new Error('The browser blocked saving the image (logo or photo is from another site). Re-upload them in the Brand kit.'));}});}
 function loadDaily(){
   $('listTitle').textContent='Daily Posts';$('listMsg').textContent='';var list=$('list');list.textContent='Loading...';
   function say(el,t,c){el.className='msg'+(c?' '+c:'');el.textContent=t;}
   Promise.all([api('/api/growth/marketing/daily','GET'),api('/api/growth/marketing/social/accounts','GET').catch(function(){return null;})]).then(function(rr){
     if(mode!=='DAILY')return;
     var d=rr[0],acc=rr[1],cfg=d.config,brand=d.brand;list.textContent='';
+    var names={};d.categories.forEach(function(c){names[c.id]=c.label;});
     function section(title,sub){var s=mk('div','ap-card');s.appendChild(mk('h3',null,title));if(sub)s.appendChild(mk('p','ap-sub',sub));list.appendChild(s);return s;}
     function field(parent,label,el,help){var f=mk('label','ap-field');f.appendChild(mk('span','ap-lbl',label));f.appendChild(el);if(help)f.appendChild(mk('span','ap-help',help));parent.appendChild(f);return f;}
     function chip(parent,label,checked){var l=mk('label','ap-chip');var c=mk('input');c.type='checkbox';c.checked=checked;l.appendChild(c);l.appendChild(mk('span',null,label));parent.appendChild(l);return c;}
-    var made=d.today.length,done=d.today.filter(function(x){return x.status==='published';}).length;
 
-    // Status banner
-    var hero=mk('div','ap-hero '+(cfg.enabled?'on':'off'));var ht=mk('div');
-    ht.appendChild(mk('div','ap-status',cfg.enabled?'Daily posts are ON':'Daily posts are OFF'));
-    ht.appendChild(mk('div','ap-sub',cfg.enabled?'A new set of posters and captions is made every day at '+cfg.hour+':00 Lagos time for '+cfg.platforms.length+' platform'+(cfg.platforms.length===1?'':'s')+'.':'Nothing is made automatically. You can still make posts by hand below.'));
-    hero.appendChild(ht);list.appendChild(hero);
-    list.appendChild(mk('p','ap-sub','Each day the system makes a ready-to-post poster and caption for every platform you switch on, in the GetHome style, using your real logo. Post it on the platform, then tap Posted so it is recorded. '+(d.ai?'The words are written for you by AI, aimed at customers, agents and service providers in turn. You do not need to type anything.':'AI is not configured (no ANTHROPIC_API_KEY on the server), so words come from the built-in wording library.')));
+    var top=mk('div','ap-hero '+(cfg.enabled?'on':'off'));var ht=mk('div');
+    ht.appendChild(mk('div','ap-status',cfg.enabled?'Daily ideas are ON':'Daily ideas are OFF'));
+    ht.appendChild(mk('div','ap-sub',cfg.enabled?'New ideas are made every day at '+cfg.hour+':00 Lagos time.':'Nothing is made automatically. You can still make ideas by hand below.'));
+    top.appendChild(ht);list.appendChild(top);
+    list.appendChild(mk('p','ap-sub','Funny video and image ideas for every category, with the script or picture layout and a caption. '+(d.ai?'AI writes fresh ones each day.':'AI is not configured (no ANTHROPIC_API_KEY on the server), so ideas come from the built-in bank and will repeat after a while.')));
 
-    // Today numbers
-    var today=section('Today');var tiles=mk('div','ap-tiles');
-    [['Made',made],['Posted',done],['Still to post',made-done],['Platforms on',cfg.platforms.length]].forEach(function(x){var b=mk('div','ap-tile');b.appendChild(mk('div','ap-num',String(x[1])));b.appendChild(mk('div','ap-tl',x[0]));tiles.appendChild(b);});
-    today.appendChild(tiles);
-
-    // 1. Schedule
-    var s1=section('1. Schedule','Turn automatic posts on and choose when they are made.');
-    var tw=mk('label','ap-toggle');var en=mk('input');en.type='checkbox';en.checked=cfg.enabled;var tt=mk('span');tt.appendChild(mk('strong',null,'Make posts automatically every day'));tt.appendChild(mk('span','ap-help','Posters and captions are ready for you each day. Nothing is posted for you.'));tw.appendChild(en);tw.appendChild(tt);s1.appendChild(tw);
-    var g1=mk('div','ap-grid');s1.appendChild(g1);
-    var hr=mk('input');hr.type='number';hr.min=0;hr.max=22;hr.value=cfg.hour;field(g1,'Make them at (hour)',hr,'Lagos time, 24h clock');
-    var op1=mk('input');op1.type='number';op1.min=1;op1.max=3;op1.value=cfg.options||1;field(g1,'Options per platform',op1,'1 to 3 different posters to choose from');
-
-    // 2. Platforms and themes
-    var s2=section('2. Platforms and themes','Themes rotate, so each platform gets a different one each day.');
-    s2.appendChild(mk('div','ap-lbl','Platforms'));var pr=mk('div','ap-chips');s2.appendChild(pr);var pc={};d.platforms.forEach(function(p){pc[p]=chip(pr,p,cfg.platforms.indexOf(p)!==-1);});
-    var tl=mk('div','ap-lbl','Themes');tl.style.marginTop='10px';s2.appendChild(tl);var tr=mk('div','ap-chips');s2.appendChild(tr);var tc={};d.themes.forEach(function(t){tc[t.id]=chip(tr,t.label,cfg.themes.indexOf(t.id)!==-1);});
-
-    // 3. Poster text
-    var s3=section('3. Offer and contacts','Headlines and captions are written for you. These are only the offer and contact details printed on the posters; the defaults are already filled in.');
-    var g3=mk('div','ap-grid');s3.appendChild(g3);
-    function tf(label,key){var i=mk('input');i.value=cfg[key]||'';field(g3,label,i);return i;}
-    var f1=tf('Agent offer','agent_offer'),f2=tf('Small line under the offer','agent_offer_small'),f3=tf('WhatsApp number','whatsapp'),f4=tf('Website','website'),f5=tf('Tagline','tagline'),f6=tf('Slogan under the logo','slogan');
-
-    // Actions
-    var bar=mk('div','ap-bar');var sv=mk('button',null,'Save settings'),mkNow=mk('button','sec','Save and make posts for today now'),sm=mk('span','msg');
-    function cfgBody(){var ps=d.platforms.filter(function(p){return pc[p].checked;}),ts=d.themes.map(function(t){return t.id;}).filter(function(t){return tc[t].checked;});return {enabled:en.checked,hour:Number(hr.value),options:Number(op1.value),platforms:ps,themes:ts,agent_offer:f1.value,agent_offer_small:f2.value,whatsapp:f3.value,website:f4.value,tagline:f5.value,slogan:f6.value};}
-    sv.onclick=function(){sv.disabled=true;api('/api/growth/marketing/daily','PUT',cfgBody()).then(function(){say(sm,'Saved.','ok');loadDaily();}).catch(function(e){sv.disabled=false;say(sm,e.message,'err');});};
-    mkNow.onclick=function(){mkNow.disabled=true;say(sm,'Making...');api('/api/growth/marketing/daily','PUT',cfgBody()).then(function(){return api('/api/growth/marketing/daily/run','POST',{});}).then(function(r){say(sm,r.created?r.created+' post(s) made.':(r.note||'Posts for today already exist. Use Add one more option on a post.'),'ok');loadDaily();}).catch(function(e){mkNow.disabled=false;say(sm,e.message,'err');});};
-    bar.appendChild(sv);bar.appendChild(mkNow);bar.appendChild(sm);list.appendChild(bar);
-
-    // Brand kit (collapsed once a logo exists)
-    var kd=mk('details','sect');if(!brand.logo_url)kd.open=true;kd.appendChild(mk('summary',null,'Brand kit: logo, photos and example posters'));
-    var kit=mk('div');kd.appendChild(kit);list.appendChild(kd);
-    kit.appendChild(mk('p','ap-sub','Upload your real logo once (PNG with a clear background is best). Every poster uses this exact file. Add photos of people or buildings (portrait, 4:5 works best) to appear on the right side of posters. Add example posters you like with a note on what makes them right; the system follows the notes when it writes words.'));
-    var bk={logo_url:brand.logo_url,heroes:(brand.heroes||[]).slice(),examples:(brand.examples||[]).slice()},km=mk('span','msg');
-    function saveKit(){return api('/api/growth/marketing/daily/brand','PUT',bk).then(function(){say(km,'Saved.','ok');return loadDaily();}).catch(function(e){say(km,e.message,'err');});}
-    function up(label,onUrl){var i=mk('input');i.type='file';i.accept='image/png,image/jpeg,image/webp';i.style.cssText='width:auto;margin:4px 8px 4px 0';i.onchange=function(){if(!i.files||!i.files[0])return;say(km,'Uploading...');uploadMedia(i.files[0]).then(function(m){onUrl(m.url);return saveKit();}).catch(function(e){say(km,e.message,'err');});};var r=mk('div');r.appendChild(mk('span',null,label+' '));r.appendChild(i);kit.appendChild(r);}
-    function thumbs(arr){var row=mk('div');row.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin:4px 0';arr.forEach(function(u,k){var w=mk('div');var im=mk('img');im.src=u;im.style.cssText='height:70px;border-radius:6px;display:block';var rm=mk('button','sec','Remove');rm.onclick=function(){arr.splice(k,1);saveKit();};w.appendChild(im);w.appendChild(rm);row.appendChild(w);});kit.appendChild(row);}
-    if(bk.logo_url){var li=mk('img');li.src=bk.logo_url;li.style.cssText='height:60px;display:block;margin:4px 0;background:#fff;border:1px solid #e2e8f0;padding:4px';kit.appendChild(li);}else kit.appendChild(mk('div','msg err','No logo uploaded yet. Posters show a plain text name until you upload it.'));
-    up(bk.logo_url?'Replace logo:':'Upload logo:',function(u){bk.logo_url=u;});
-    kit.appendChild(mk('div','ap-lbl','Photos for posters ('+bk.heroes.length+')'));thumbs(bk.heroes);up('Add photo:',function(u){bk.heroes.push(u);});
-    kit.appendChild(mk('div','ap-lbl','Example posters ('+bk.examples.length+')'));
-    bk.examples.forEach(function(e,k){var w=mk('div');w.style.cssText='display:flex;gap:8px;align-items:center;margin:4px 0';var im=mk('img');im.src=e.url;im.style.cssText='height:70px;border-radius:6px';var n=mk('input');n.value=e.note||'';n.placeholder='What makes this one right?';n.style.cssText='flex:1;max-width:420px';n.onchange=function(){bk.examples[k].note=n.value;saveKit();};var rm=mk('button','sec','Remove');rm.onclick=function(){bk.examples.splice(k,1);saveKit();};w.appendChild(im);w.appendChild(n);w.appendChild(rm);kit.appendChild(w);});
-    up('Add example:',function(u){bk.examples.push({url:u,note:''});});
-    kit.appendChild(km);
-
-    // Posts for today
-    var ps=section('Posts for today','Review the words, post the picture and caption on the platform, then tap Posted.');
-    if(!d.today.length)ps.appendChild(mk('div','msg','No posts for today yet. Switch on automatic posts above, or tap Save and make posts for today now.'));
+    var ps=section("Today's ideas ("+d.today.length+')','Film or design it, post it, then tap Posted.');
+    var nowBar=mk('div','ap-bar'),mkNow=mk('button',null,"Make today's ideas now"),nm=mk('span','msg');nowBar.appendChild(mkNow);nowBar.appendChild(nm);ps.appendChild(nowBar);
+    mkNow.onclick=function(){mkNow.disabled=true;say(nm,'Thinking up ideas...');api('/api/growth/marketing/daily/run','POST',{}).then(function(r){if(r.created)return loadDaily();mkNow.disabled=false;say(nm,r.error||r.note||r.skipped||"Today's ideas are already here. Use One more idea on any of them.",r.error?'err':'ok');}).catch(function(e){mkNow.disabled=false;say(nm,e.message,'err');});};
     d.today.forEach(function(it){
-      var spec=(it.context&&it.context.poster)||null;var posted=it.status==='published';
-      var box=mk('div','ap-post'+(posted?' done':''));
-      var left=mk('div','ap-poster');var holder=mk('div','msg','Drawing poster...');left.appendChild(holder);box.appendChild(left);
-      var right=mk('div','ap-postbody');
-      var head=mk('div','ap-planhead');head.appendChild(mk('strong',null,it.platform+(it.title?'  |  '+it.title:'')));
-      head.appendChild(mk('span','ap-badge'+(posted?' ok':''),posted?'Posted'+(it.published_at?' '+new Date(it.published_at).toLocaleDateString():''):'To post'));right.appendChild(head);
-      var ta=mk('textarea');ta.value=it.body;ta.rows=6;ta.style.cssText='width:100%;box-sizing:border-box;margin:6px 0;font-family:inherit';right.appendChild(ta);
-      var tg=mk('input');tg.value=it.hashtags||'';tg.placeholder='Hashtags';tg.style.cssText='width:100%;margin-bottom:6px';right.appendChild(tg);
-      var msg=mk('span','msg'),cv=null;
-      var dl=mk('button','sec','Download image'),cp=mk('button','sec','Copy caption'),pst=mk('button',null,posted?'Posted (tap to undo)':'Mark as posted'),alt=mk('button','sec','Swap for another'),more=mk('button','sec','Add one more option'),del=mk('button','sec','Delete');
-      var rowA=mk('div','ap-bar');[pst,dl,cp].forEach(function(b){rowA.appendChild(b);});right.appendChild(rowA);
-      var rowB=mk('div','ap-bar');[alt,more,del,msg].forEach(function(b){rowB.appendChild(b);});right.appendChild(rowB);
-      more.onclick=function(){more.disabled=true;api('/api/growth/marketing/daily/run','POST',{platform:it.platform}).then(function(){loadDaily();}).catch(function(e){more.disabled=false;say(msg,e.message,'err');});};
-      dl.onclick=function(){if(!cv)return;dpBlob(cv).then(function(b){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='gethome-'+it.platform+'-'+(it.context&&it.context.day||'post')+'.jpg';document.body.appendChild(a);a.click();a.remove();}).catch(function(e){say(msg,e.message,'err');});};
+      var idea=it.context.idea,posted=it.status==='published';
+      var box=mk('div','ap-post'+(posted?' done':'')),body=mk('div','ap-postbody');box.appendChild(body);
+      var head=mk('div','ap-planhead');head.appendChild(mk('strong',null,(names[it.context.category]||it.context.category)+'  |  '+(idea.format==='video'?'Video':'Image')+'  |  '+idea.title));
+      head.appendChild(mk('span','ap-badge'+(posted?' ok':''),posted?'Posted':'To post'));body.appendChild(head);
+      var text=mk('div',null,dpIdeaText(idea));text.style.cssText='white-space:pre-line;margin:6px 0;line-height:1.5';body.appendChild(text);
+      body.appendChild(mk('div','ap-lbl','Caption'));
+      var ta=mk('textarea');ta.value=it.body;ta.rows=5;ta.style.cssText='width:100%;box-sizing:border-box;margin:4px 0;font-family:inherit';body.appendChild(ta);
+      var tg=mk('input');tg.value=it.hashtags||'';tg.placeholder='Hashtags';tg.style.cssText='width:100%;margin-bottom:6px';body.appendChild(tg);
+      var msg=mk('span','msg');
+      var pst=mk('button',null,posted?'Posted (tap to undo)':'Mark as posted'),ci=mk('button','sec','Copy idea'),cp=mk('button','sec','Copy caption'),alt=mk('button','sec','Swap for another'),more=mk('button','sec','One more idea'),del=mk('button','sec','Delete');
+      var bar=mk('div','ap-bar');[pst,ci,cp,alt,more,del,msg].forEach(function(b){if(b!==alt||!posted)bar.appendChild(b);});body.appendChild(bar);
+      function run(btn,extra){btn.disabled=true;say(msg,'Thinking...');var b={category:it.context.category};if(extra)b.replace_id=it.id;api('/api/growth/marketing/daily/run','POST',b).then(function(r){if(r.created)return loadDaily();btn.disabled=false;say(msg,r.note||'Could not make an idea.','err');}).catch(function(e){btn.disabled=false;say(msg,e.message,'err');});}
+      alt.onclick=function(){run(alt,true);};
+      more.onclick=function(){run(more,false);};
+      ci.onclick=function(){copyText(dpIdeaText(idea)).then(function(){say(msg,'Idea copied.','ok');});};
       cp.onclick=function(){copyText(fullCaption(ta.value,tg.value)).then(function(){say(msg,'Caption copied.','ok');});};
       pst.onclick=function(){pst.disabled=true;api('/api/growth/marketing/content/'+it.id,'PATCH',{status:posted?'draft':'published',body:ta.value,hashtags:tg.value}).then(function(){loadDaily();}).catch(function(e){pst.disabled=false;say(msg,e.message,'err');});};
-      alt.onclick=function(){alt.disabled=true;api('/api/growth/marketing/daily/run','POST',{platform:it.platform,replace_id:it.id}).then(function(){loadDaily();}).catch(function(e){alt.disabled=false;say(msg,e.message,'err');});};
-      del.onclick=function(){if(confirm('Delete this post?'))api('/api/growth/marketing/content/'+it.id,'DELETE').then(loadDaily).catch(function(e){say(msg,e.message,'err');});};
-      var pm=mk('div','msg');var stHold=mk('select');var op=mk('option',null,it.status);op.value=it.status;stHold.appendChild(op);var urlHold=mk('input');
-      if(acc&&(it.platform==='facebook'||it.platform==='instagram')){right.appendChild(postButtons(it,acc,ta,tg,stHold,urlHold,pm));right.appendChild(pm);}
-      box.appendChild(right);ps.appendChild(box);
-      if(!spec){holder.textContent='No poster for this item.';return;}
-      dpPoster(spec,brand).then(function(c){cv=c;holder.textContent='';c.style.cssText='width:100%;border-radius:8px;border:1px solid #e2e8f0';holder.appendChild(c);
-        if(!posted&&(!it.media_url||!(spec.v>=2))){dpBlob(c).then(function(b){return uploadMedia(new File([b],'poster.jpg',{type:'image/jpeg'}));}).then(function(m){return api('/api/growth/marketing/content/'+it.id,'PATCH',{media_url:m.url,media_type:'image'}).then(function(){it.media_url=m.url;});}).catch(function(){});}
-      }).catch(function(e){holder.textContent='Could not draw: '+e.message;});
+      del.onclick=function(){if(confirm('Delete this idea?'))api('/api/growth/marketing/content/'+it.id,'DELETE').then(loadDaily).catch(function(e){say(msg,e.message,'err');});};
+      var up=mk('input');up.type='file';up.accept='image/*,video/*';up.style.cssText='width:auto;margin:4px 0';
+      var upRow=mk('div');upRow.appendChild(mk('span',null,it.media_url?'Replace the finished '+idea.format+': ':'Made it? Attach the finished '+idea.format+': '));upRow.appendChild(up);body.appendChild(upRow);
+      up.onchange=function(){if(!up.files||!up.files[0])return;var f=up.files[0];say(msg,'Uploading...');uploadMedia(f).then(function(m){return api('/api/growth/marketing/content/'+it.id,'PATCH',{media_url:m.url,media_type:m.media_type||(/^video/.test(f.type)?'video':'image')});}).then(function(){loadDaily();}).catch(function(e){say(msg,e.message,'err');});};
+      if(it.media_url){var link=mk('a',null,'View the attached file');link.href=it.media_url;link.target='_blank';link.rel='noopener';body.appendChild(link);
+        if(acc){var pm=mk('div','msg');var hold=mk('select');var op=mk('option',null,it.status);op.value=it.status;hold.appendChild(op);body.appendChild(postButtons(it,acc,ta,tg,hold,mk('input'),pm));body.appendChild(pm);}}
+      ps.appendChild(box);
     });
 
-    // Recently posted
+    var s1=section('Settings','Choose when ideas are made and for whom.');
+    var tw=mk('label','ap-toggle');var en=mk('input');en.type='checkbox';en.checked=cfg.enabled;var tt=mk('span');tt.appendChild(mk('strong',null,'Make ideas automatically every day'));tt.appendChild(mk('span','ap-help','Nothing is posted for you.'));tw.appendChild(en);tw.appendChild(tt);s1.appendChild(tw);
+    var g1=mk('div','ap-grid');s1.appendChild(g1);
+    var hr=mk('input');hr.type='number';hr.min=0;hr.max=22;hr.value=cfg.hour;field(g1,'Make them at (hour)',hr,'Lagos time, 24h clock');
+    var pn=mk('input');pn.type='number';pn.min=1;pn.max=3;pn.value=cfg.per_category;field(g1,'Ideas per category each day',pn,'1 to 3');
+    s1.appendChild(mk('div','ap-lbl','Categories'));var cr=mk('div','ap-chips');s1.appendChild(cr);var cc={};d.categories.forEach(function(c){cc[c.id]=chip(cr,c.label,cfg.categories.indexOf(c.id)!==-1);});
+    s1.appendChild(mk('div','ap-lbl','Formats'));var fr=mk('div','ap-chips');s1.appendChild(fr);var fc={};d.formats.forEach(function(f){fc[f]=chip(fr,f,cfg.formats.indexOf(f)!==-1);});
+    var g3=mk('div','ap-grid');s1.appendChild(g3);
+    function tf(label,key){var i=mk('input');i.value=cfg[key]||'';field(g3,label,i);return i;}
+    var f1=tf('Agent offer','agent_offer'),f2=tf('Small line after the offer','agent_offer_small'),f3=tf('WhatsApp number','whatsapp');
+    var sbar=mk('div','ap-bar'),sv=mk('button',null,'Save settings'),sm=mk('span','msg');sbar.appendChild(sv);sbar.appendChild(sm);s1.appendChild(sbar);
+    sv.onclick=function(){sv.disabled=true;api('/api/growth/marketing/daily','PUT',{enabled:en.checked,hour:Number(hr.value),per_category:Number(pn.value),categories:d.categories.map(function(c){return c.id;}).filter(function(c){return cc[c].checked;}),formats:d.formats.filter(function(f){return fc[f].checked;}),agent_offer:f1.value,agent_offer_small:f2.value,whatsapp:f3.value}).then(function(){loadDaily();}).catch(function(e){sv.disabled=false;say(sm,e.message,'err');});};
+
+    // The logo here is the one stamped on listing posters in the Marketing tab.
+    var kd=mk('details','sect');kd.appendChild(mk('summary',null,'Logo for listing posters'));var kit=mk('div');kd.appendChild(kit);list.appendChild(kd);
+    if(brand.logo_url){var li=mk('img');li.src=brand.logo_url;li.style.cssText='height:60px;display:block;margin:4px 0;background:#fff;border:1px solid #e2e8f0;padding:4px';kit.appendChild(li);}
+    var lf=mk('input');lf.type='file';lf.accept='image/png,image/jpeg,image/webp';var km=mk('span','msg');kit.appendChild(lf);kit.appendChild(km);
+    lf.onchange=function(){if(!lf.files||!lf.files[0])return;say(km,'Uploading...');uploadMedia(lf.files[0]).then(function(m){brand.logo_url=m.url;return api('/api/growth/marketing/daily/brand','PUT',brand);}).then(function(){loadDaily();}).catch(function(e){say(km,e.message,'err');});};
+
     var rs=section('Recently posted');
     if(!d.recent.length)rs.appendChild(mk('div','msg','Nothing posted yet.'));
-    d.recent.forEach(function(r){var b=mk('div','ap-run');b.appendChild(mk('div','ap-when',(r.published_at?new Date(r.published_at).toLocaleDateString():'')+'  ·  '+r.platform));b.appendChild(mk('div','ap-log',r.title||''));rs.appendChild(b);});
+    d.recent.forEach(function(r){var b=mk('div','ap-run');b.appendChild(mk('div','ap-when',r.published_at?new Date(r.published_at).toLocaleDateString():''));b.appendChild(mk('div','ap-log',r.title||''));rs.appendChild(b);});
   }).catch(function(e){list.textContent=e.message;});
 }
 // Autopilot: switch finding + emailing prospects on, choose who to look for and where, and see what it did.

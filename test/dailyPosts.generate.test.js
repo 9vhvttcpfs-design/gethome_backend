@@ -6,32 +6,28 @@ const mount = require('../growth/dailyPosts');
 function fakeDb() {
   const items = [];
   const q = (table) => {
-    const st = { table, filters: [], contains: null };
+    let contains = null;
     const api = {
-      select: () => api, eq: (k, v) => { st.filters.push([k, v]); return api; }, contains: (k, v) => { st.contains = v; return api; }, limit: () => api, order: () => api, neq: () => api,
+      select: () => api, eq: () => api, contains: (k, v) => { contains = v; return api; }, gte: () => api, limit: () => api, order: () => api, neq: () => api,
       maybeSingle: async () => ({ data: null }),
       insert: async (rows) => { rows.forEach((r) => items.push(r)); return { error: null }; },
-      then: (res) => res({ data: items.filter((r) => st.filters.every(([k, v]) => r[k] === v) && (!st.contains || (r.context && r.context.day === st.contains.day))), error: null }),
+      then: (res) => res({ data: items.filter((r) => !contains || r.context.daily), error: null }),
     };
     return api;
   };
   return { items, from: (t) => q(t) };
 }
 
-test('options per platform gives different posters, and adding one more never repeats', async () => {
+test('one idea per category a day, and adding one more gives a different idea', async () => {
   delete process.env.ANTHROPIC_API_KEY;
   const db = fakeDb();
-  const app = { use() {} };
-  const dp = mount(app, db, {});
-  const cfg = { platforms: ['instagram', 'whatsapp'], themes: ['customer_traction', 'agent_signups', 'provider_signups'], options: 3, agent_offer: '3 FREE Listings', agent_offer_small: 'on Approval!', whatsapp: '+234', website: 'x', tagline: 't', slogan: 's' };
-  const r = await dp.generate(cfg, {});
-  assert.strictEqual(r.created, 6);
-  const ig = db.items.filter((i) => i.platform === 'instagram').map((i) => i.context.theme + '|' + i.context.base_headline);
-  assert.strictEqual(new Set(ig).size, 3);
-  const again = await dp.generate(cfg, {});
-  assert.strictEqual(again.created, 0);
-  const more = await dp.generate(cfg, { platform: 'instagram', add: true, shift: 2 });
-  assert.strictEqual(more.created, 1);
-  const all = db.items.filter((i) => i.platform === 'instagram').map((i) => i.context.theme + '|' + i.context.base_headline);
-  assert.strictEqual(new Set(all).size, 4);
+  const dp = mount({ use() {} }, db, {});
+  const cfg = { categories: ['agents', 'movers', 'solar'], formats: ['video', 'image'], per_category: 1, agent_offer: '3 FREE Listings', agent_offer_small: 'on Approval!', whatsapp: '+234' };
+  assert.strictEqual((await dp.generate(cfg)).created, 3);
+  assert.strictEqual((await dp.generate(cfg)).created, 0);
+  assert.strictEqual((await dp.generate(cfg, { category: 'agents' })).created, 1);
+  const agents = db.items.filter((i) => i.context.category === 'agents');
+  assert.strictEqual(new Set(agents.map((i) => i.context.idea.title)).size, 2);
+  assert.ok(agents[0].body.includes('3 FREE Listings'));
+  assert.ok(!db.items.find((i) => i.context.category === 'movers').body.includes('3 FREE'));
 });

@@ -1,26 +1,18 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { library } = require('../growth/dailyPosts');
+const { CATEGORIES, BANK } = require('../growth/dailyIdeas');
+const { checkIdea } = require('../growth/dailyPosts');
 
-const cfg = { agent_offer: '3 FREE Listings', agent_offer_small: 'on Approval!' };
-
-test('every approved poster has four benefits, short copy, a call to action and no invented figures', () => {
-  const lib = library(cfg);
-  for (const theme of Object.keys(lib)) {
-    for (const v of lib[theme]) {
-      assert.strictEqual(v.benefits.length, 4, theme);
-      assert.ok(v.headline.length <= 26 && v.highlight.length <= 24 && v.headline2.length <= 26, theme + ' headline too long');
-      assert.ok(v.sub.length <= 110 && v.cta, theme);
-      const digits = (v.headline + v.highlight + v.headline2 + v.sub + v.benefits.map((b) => b[1]).join(' ')).match(/\d/g);
-      assert.ok(!digits, theme + ' poster text must not contain numbers');
-    }
+test('every category has video and image ideas that pass the same checks as AI ideas', () => {
+  for (const category of Object.keys(CATEGORIES)) {
+    for (const format of ['video', 'image']) assert.ok(BANK[category].some((i) => i.format === format), category + ' ' + format);
+    for (const idea of BANK[category]) assert.strictEqual(typeof checkIdea(idea, idea.format), 'object', category + ': ' + idea.title + ': ' + checkIdea(idea, idea.format));
   }
 });
 
-test('the agent offer comes from settings and the provider link opens the provider sign-up', () => {
-  const lib = library({ agent_offer: '5 FREE Listings', agent_offer_small: 'this month' });
-  assert.strictEqual(lib.agent_signups[0].offer.big, '5 FREE Listings');
-  assert.match(lib.agent_signups[0].caption, /5 FREE Listings this month/);
-  assert.match(lib.provider_signups[0].link, /join=provider/);
+test('ideas with invented figures or links are refused', () => {
+  const base = BANK.agents.find((i) => i.format === 'image');
+  assert.strictEqual(typeof checkIdea(Object.assign({}, base, { caption: 'Join 5000 agents' }), 'image'), 'string');
+  assert.strictEqual(typeof checkIdea(Object.assign({}, base, { image_text: 'see http://x.y' }), 'image'), 'string');
 });
